@@ -1,0 +1,82 @@
+import type { SegmentTrack, StreamRequest } from '../shared/capture.ts';
+import { DocumentKind } from '../shared/constants.ts';
+import { documentKind, mediaFacts, parseMaster, parseMedia } from '../shared/hls.ts';
+import { TrackKind } from '../shared/tracks.ts';
+import { bitrate, bytes, ms, seconds } from './format.ts';
+import type { Row } from './rows.ts';
+
+/** One line of the decoded tree. `line` is where it stands in the raw text. */
+export type Node = { id: string; label: string; value?: string; line?: number; tone?: 'error' | 'warn'; children?: Node[] };
+
+type Field = [label: string, value: string | number | undefined, line?: number];
+
+function group(id: string, label: string, fields: Field[], extra: Partial<Node> = {}): Node[] {
+  const children = fields.filter(([, value]) => value !== undefined && value !== '').map(([name, value, line], i) => ({ id: `${id}.${i}`, label: name, value: String(value), line }));
+  return children.length ? [{ id, label, children, ...extra }] : [];
+}
+
+export function requestNodes(row: Row): Node[] {
+  const { request: r, issues } = row;
+  const { timing: t, cdn } = r;
+  return [
+    ...issues.map((issue, i): Node => ({
+      id: `issue${i}`, label: issue.name, value: `${issue.measured}, expected ${issue.expected}`, tone: issue.severity === 'error' ? 'error' : 'warn', children: [{ id: `issue${i}.why`, label: issue.meaning }],
+    })),
+    ...(r.tracks ?? []).flatMap((track, i) => trackNodes(track, i)),
+    ...(r.tracksError ? [{ id: 'tracks', label: 'Media', value: r.tracksError }] : []),
+    ...(r.text ? playlistNodes(r.text, r.url) : []),
+    ...group('timing', 'Timing, measured by Chrome', [
+      ['DNS lookup', ms(t.dns)], ['Connect', ms(t.connect)], ['of which TLS', ms(t.tls)], ['Wait for first byte', ms(t.firstByte)], ['Download', ms(t.download)], ['Total', ms(t.total)],
+      ['Download speed', row.mbps && `${row.mbps.toFixed(1)} Mbps`], ['Against real time', row.speed && `${row.speed.toFixed(1)}×`], ['Connection', r.timing.connect === undefined ? 'reused' : 'new'],
+    ]),
+    ...group('server', 'Server, CDN and cache', [
+      ['Server address', r.server], ['Protocol', r.protocol], ['CDN', cdn.name ?? 'not recognised'], ['Location', cdn.location && `${cdn.location} (from ${cdn.locationFrom})`],
+      ['Cache', cdn.cacheFrom ? `${cdn.cache} (from ${cdn.cacheFrom})` : 'not stated'], ['Age', r.responseHeaders.age && `${r.responseHeaders.age} s in cache`], ['Cache-Control', r.responseHeaders['cache-control']],
+    ]),
+    ...group('request', 'Request', [['Address', r.url], ['Method', r.method], ['Status', r.status ?? r.error], ['Type', r.role], ['Rung', row.rung], ['Sequence', r.sequence], ['Size', bytes(r.bytes)], ['Declared duration', r.duration && `${r.duration} s`]]),
+    ...headerNodes('Response headers', r.responseHeaders), ...headerNodes('Request headers', r.requestHeaders),
+  ];
+}
+
+function trackNodes(t: SegmentTrack, index: number): Node[] {
+  const video = t.kind === TrackKind.Video;
+  return group(`track${index}`, video ? 'Video track, read from the segment' : 'Audio track, read from the segment', [
+    ['Codec', t.codec], ['Resolution', video ? `${t.width}×${t.height}` : undefined], ['Frame rate', t.fps && `${t.fps} fps`], ['Sample rate', t.sampleRate && `${t.sampleRate} Hz`], ['Channels', t.channels],
+    ['Bitrate', bitrate(t.kbps * 1000)], [video ? 'Frames' : 'Audio frames', t.packets], ['Duration', `${t.duration} s`], ['First timestamp', `${t.first} s`], ['Last timestamp', `${t.last} s`],
+    ['Starts with a keyframe', video ? (t.startsWithKeyframe ? 'yes' : 'no') : undefined], ['Keyframes at', t.keyframes && (t.keyframes.map((k) => `${k} s`).join(', ') || 'none')],
+  ]);
+}
+
+function headerNodes(label: string, headers: StreamRequest['responseHeaders']): Node[] {
+  return group(label, label, Object.entries(headers));
+}
+
+/** A manifest or playlist, decoded line by line. */
+export function playlistNodes(text: string, url: string): Node[] {
+  const kind = documentKind(text);
+  if (kind === DocumentKind.HlsMaster) {
+    const master = parseMaster(text, url);
+    if (master.error) return [{ id: 'error', label: 'Could not be parsed', value: master.error, tone: 'error' }];
+    return [
+      { id: 'ladder', label: 'Ladder', value: `${master.variants.length} rungs`, children: master.variants.map((v, i) => ({
+        id: `v${i}`, label: v.height ? `${v.width}×${v.height}` : 'No resolution', line: v.line,
+        value: [v.fps && `${v.fps} fps`, `${bitrate(v.bandwidth)} peak`, v.averageBandwidth && `${bitrate(v.averageBandwidth)} average`, v.codecs, v.audioGroup && `audio group ${v.audioGroup}`].filter(Boolean).join(', '),
+      })) },
+      ...group('tracks', 'Audio, subtitles and captions', master.renditions.map((r): Field => [`${r.type.toLowerCase()} ${r.groupId}`, [r.name, r.language, r.channels && `${r.channels} ch`, r.isDefault && 'default', !r.url && 'inside the video'].filter(Boolean).join(', '), r.line])),
+      ...group('keys', 'Encryption', master.keys.map((k): Field => [k.method, k.keyFormat, k.line])),
+    ];
+  }
+  if (kind !== DocumentKind.HlsMedia) return [];
+  const media = parseMedia(text, url);
+  if (media.error) return [{ id: 'error', label: 'Could not be parsed', value: media.error, tone: 'error' }];
+  const last = media.segments.at(-1);
+  return [
+    ...group('playlist', 'Playlist', [
+      ['Live or on-demand', mediaFacts(media).playback, media.endList?.line ?? media.playlistType?.line], ['Segment format', media.format?.value, media.format?.line],
+      ['Target duration', media.targetDuration && `${media.targetDuration.value} s`, media.targetDuration?.line] as Field, ['Segments listed', media.segments.length + media.skippedSegments, media.firstSegmentLine],
+      ['Window', seconds(media.windowSeconds)], ['First sequence', media.segments[0]?.sequence, media.mediaSequence?.line], ['Last sequence', last?.sequence],
+      ['Program date time', media.programDateTime?.value ?? 'not present', media.programDateTime?.line], ['Discontinuities', media.discontinuities.length, media.discontinuities[0]],
+    ]),
+    ...group('keys', 'Encryption', media.keys.map((k): Field => [k.method, k.keyFormat, k.line])),
+  ];
+}

@@ -1,0 +1,80 @@
+import { useEffect, useReducer, useState } from 'react';
+import type { CaptureBatch, PlayerSample, StreamRequest } from '../shared/capture.ts';
+import { Api, CAPTURE_EVENT } from '../shared/constants.ts';
+import type { SavedSession, Session } from '../shared/session.ts';
+
+/** `connected` is false when the engine stopped answering. */
+export type Live = { session: Session | null; requests: StreamRequest[]; samples: PlayerSample[]; captureOf: string | null; connected: boolean };
+type Change = { session: Session | null } | { batch: CaptureBatch } | { connected: boolean };
+
+const EMPTY: Live = { session: null, requests: [], samples: [], captureOf: null, connected: true };
+
+function apply(live: Live, change: Change): Live {
+  if ('session' in change) {
+    const { session } = change;
+    return session?.id === live.captureOf ? { ...live, session } : { ...live, session, requests: [], samples: [], captureOf: session?.id ?? null };
+  }
+  if ('batch' in change) {
+    const { sessionId, requests, samples } = change.batch;
+    // A batch that starts again from the first request is the whole capture, sent again, for example on reopening.
+    const same = sessionId === live.captureOf && requests[0]?.no !== 1;
+    return { ...live, captureOf: sessionId, requests: same ? [...live.requests, ...requests] : requests, samples: same ? [...live.samples, ...samples] : samples };
+  }
+  // A new connection sends everything again.
+  return change.connected ? { ...live, connected: true, requests: [], samples: [] } : { ...live, connected: false };
+}
+
+/** The running session and everything captured in it, kept current by the engine. */
+export function useSession(): Live {
+  const [live, change] = useReducer(apply, EMPTY);
+  useEffect(() => {
+    const events = new EventSource(Api.events);
+    events.onopen = () => change({ connected: true });
+    events.onerror = () => change({ connected: false });
+    events.onmessage = (event: MessageEvent<string>) => change({ session: JSON.parse(event.data) as Session | null });
+    events.addEventListener(CAPTURE_EVENT, (event: MessageEvent<string>) => change({ batch: JSON.parse(event.data) as CaptureBatch }));
+    return () => events.close();
+  }, []);
+  return live;
+}
+
+/** Fetches JSON from the engine when `path` changes; undefined until it arrives, or when `path` is null. */
+export function useFetched<T>(path: string | null): T | undefined {
+  const [result, setResult] = useState<{ path: string; value: T }>();
+  useEffect(() => {
+    if (!path) return;
+    let current = true;
+    void fetch(path).then(async (response) => {
+      if (current && response.ok) setResult({ path, value: (await response.json()) as T });
+    }).catch(() => {});
+    return () => { current = false; };
+  }, [path]);
+  return result?.path === path ? result.value : undefined;
+}
+
+/** Returns what went wrong, or null. */
+export async function openUrl(url: string, headers: Record<string, string> = {}): Promise<string | null> {
+  return send({ method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ url, headers }) });
+}
+
+export async function openSaved(id: string): Promise<string | null> {
+  return send({ method: 'POST' }, `${Api.saved}/${encodeURIComponent(id)}`);
+}
+
+export async function listSaved(): Promise<SavedSession[]> {
+  const response = await fetch(Api.saved);
+  return response.ok ? ((await response.json()) as SavedSession[]) : [];
+}
+
+export async function stopSession(): Promise<string | null> {
+  return send({ method: 'DELETE' });
+}
+
+async function send(init: RequestInit, path: string = Api.session): Promise<string | null> {
+  try {
+    const response = await fetch(path, init);
+    return response.ok ? null : ((await response.json()) as { message: string }).message;
+  } catch {
+    return 'BitDog’s engine is not answering. Quit BitDog and open it again.';
+  }
+}

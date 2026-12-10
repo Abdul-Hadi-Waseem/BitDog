@@ -1,0 +1,146 @@
+import PQueue from 'p-queue';
+import type { CaptureBatch, StreamRequest } from '../shared/capture.ts';
+import { lightRequest } from '../shared/wire.ts';
+import { DocumentKind, FetchedBy, InputKind } from '../shared/constants.ts';
+import { parseMedia } from '../shared/hls.ts';
+import type { Session } from '../shared/session.ts';
+import { isHttpUrl } from '../shared/streams.ts';
+import { capturePage, NO_BROWSER } from './browser.ts';
+import { isManifestPath } from './detect.ts';
+import { directFetcher } from './fetch.ts';
+import { Follower } from './follower.ts';
+import { startPacketCapture } from './packets.ts';
+import { Recorder } from './recorder.ts';
+import { loadSaved } from './saved.ts';
+
+export type EngineEvents = { onSession: (session: Session) => void; onCapture: (batch: CaptureBatch) => void };
+/** `packets: false` skips packet capture, for tests that must not read this Mac's network traffic. */
+export type CaptureOptions = { dataDir: string; headless?: boolean; packets?: boolean };
+
+/** Runs one capture at a time: the kept Chrome profile can only be open once. */
+export class CaptureEngine {
+  readonly #options: CaptureOptions;
+  readonly #events: EngineEvents;
+  #recorder: Recorder | undefined;
+  /** A saved session being looked at instead of a live one. */
+  #viewing: { session: Session; capture: CaptureBatch } | undefined;
+  #stopCapture: (() => Promise<void>) | undefined;
+  /** Cuts short a slow server, so Stop and Quit never wait for it. */
+  #abort = new AbortController();
+  readonly #queue = new PQueue({ concurrency: 1 });
+
+  constructor(options: CaptureOptions, events: EngineEvents) {
+    this.#options = options;
+    this.#events = events;
+  }
+
+  get session(): Session | null {
+    return this.#viewing?.session ?? this.#recorder?.session ?? null;
+  }
+
+  /** The list as sent to the dashboard: rows without bodies. */
+  get capture(): CaptureBatch | null {
+    const capture = this.#viewing?.capture ?? this.#recorder?.capture;
+    return capture ? { ...capture, requests: capture.requests.map(lightRequest) } : null;
+  }
+
+  /** One request with its body. */
+  request(no: number): StreamRequest | undefined {
+    if (!this.#viewing) return this.#recorder?.request(no);
+    const { requests } = this.#viewing.capture;
+    const request = requests[no - 1];
+    return request?.sameTextAs ? { ...request, text: requests[request.sameTextAs - 1]?.text } : request;
+  }
+
+  /** The newest full text of a manifest or playlist. */
+  documentText(id: string): string | undefined {
+    return this.session?.documents.find((d) => d.id === id)?.text;
+  }
+
+  /** `headers` are sent with every request BitDog makes for a manifest address, for CDNs that check them. */
+  start(url: string, headers: Record<string, string> = {}): Promise<void> {
+    this.#abort.abort();
+    const { signal } = (this.#abort = new AbortController());
+    return this.#queue.add(async () => {
+      await this.#stopCurrent();
+      this.#viewing = undefined;
+      const kind = isManifestPath(url) ? InputKind.Manifest : InputKind.Page;
+      const recorder: Recorder = new Recorder(this.#options.dataDir, url, kind, Object.keys(headers), { onChange: () => this.#events.onSession(recorder.session), onCapture: this.#events.onCapture });
+      this.#recorder = recorder;
+      try {
+        this.#stopCapture = kind === InputKind.Manifest ? await readManifest(recorder, url, signal, headers, this.#options.packets) : await capturePage(recorder, url, this.#options);
+      } catch (err) {
+        recorder.end(signal.aborted ? undefined : explain(err as Error));
+      }
+    });
+  }
+
+  stop(): Promise<void> {
+    this.#abort.abort();
+    return this.#queue.add(() => this.#stopCurrent());
+  }
+
+  /** Shows a saved session in place of the live one. False when there is no such session. */
+  open(id: string): Promise<boolean> {
+    this.#abort.abort();
+    return this.#queue.add(async () => {
+      const saved = loadSaved(this.#options.dataDir, id);
+      if (!saved) return false;
+      await this.#stopCurrent();
+      this.#viewing = saved;
+      this.#events.onSession(saved.session);
+      this.#events.onCapture(saved.capture);
+      return true;
+    });
+  }
+
+  async #stopCurrent(): Promise<void> {
+    await this.#stopCapture?.();
+    this.#stopCapture = undefined;
+    this.#recorder?.end();
+  }
+}
+
+/** The address as typed, with https:// added when there is no scheme. Null when it isn't a web address. */
+export function normaliseUrl(typed: string): string | null {
+  const trimmed = typed.trim();
+  const url = /^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+  return trimmed && isHttpUrl(url) ? new URL(url).href : null;
+}
+
+async function readManifest(recorder: Recorder, url: string, signal: AbortSignal, headers: Record<string, string>, packets?: boolean): Promise<() => Promise<void>> {
+  recorder.recording();
+  const fetchBytes = directFetcher(signal, headers);
+  const { url: finalUrl, bytes } = await fetchBytes(url);
+  const document = recorder.addDocument({ requestedUrl: url, url: finalUrl, text: new TextDecoder().decode(bytes) }, FetchedBy.BitDog);
+  if (!document) throw new Error('That address did not return an HLS or DASH manifest');
+  // No player here, so BitDog plays its part: it follows every rung and fetches each new segment.
+  const follower = new Follower(recorder, { followSegments: true });
+  const stopPackets = await startPacketCapture(recorder, packets);
+  follower.add(document, fetchBytes);
+  try {
+    // First the playlists the manifest lists, then the tracks inside them.
+    await follower.pass();
+    await follower.pass();
+  } catch (err) {
+    follower.stop();
+    stopPackets();
+    throw err;
+  }
+  const live = recorder.session.documents.some((d) => d.kind === DocumentKind.HlsMedia && !parseMedia(d.text, d.url).endList);
+  if (!live) {
+    follower.stop();
+    stopPackets();
+    recorder.end();
+  }
+  return async () => {
+    follower.stop();
+    stopPackets();
+  };
+}
+
+function explain(err: Error): string {
+  if (/distribution 'chrome' is not found/i.test(err.message)) return NO_BROWSER;
+  if (/ProcessSingleton|existing browser session|profile.*in use/i.test(err.message)) return "BitDog's Chrome window is already open from another run. Close it and try again.";
+  return err.message.split('\n')[0] ?? 'Something went wrong';
+}

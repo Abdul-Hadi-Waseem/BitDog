@@ -1,0 +1,52 @@
+@import 'tailwindcss';
+@plugin 'tailwindcss-react-aria-components';
+
+/* A quiet working surface. Colour is spent only on what kind of row it is and on problems. */
+:root {
+  color-scheme: light dark;
+  --app: light-dark(#ffffff, #1e1f22);
+  --bar: light-dark(#f4f4f5, #27282c);
+  --line: light-dark(#dcdde0, #3a3c41);
+  --text: light-dark(#1c1d1f, #e4e5e7);
+  --muted: light-dark(#62656b, #9b9ea5);
+  --accent: light-dark(#0a66d0, #5aa2f7);
+  --select: light-dark(#cfe3fb, #234468);
+  --error: light-dark(#b3261e, #ff8a80);
+  --error-row: light-dark(#fde7e5, #45262a);
+  --warn: light-dark(#8a5a00, #f0bd5e);
+  --warn-row: light-dark(#fdf3dc, #3d3422);
+  --good: light-dark(#1a7f37, #56d364);
+  --mark: light-dark(#fff0a8, #5b4d16);
+  --row-manifest: light-dark(#e8effa, #26303f);
+  --row-audio: light-dark(#f2edf9, #302b3a);
+}
+
+@theme inline {
+  --color-app: var(--app);
+  --color-bar: var(--bar);
+  --color-line: var(--line);
+  --color-text: var(--text);
+  --color-muted: var(--muted);
+  --color-accent: var(--accent);
+  --color-select: var(--select);
+  --color-error: var(--error);
+  --color-warn: var(--warn);
+  --color-good: var(--good);
+  --color-mark: var(--mark);
+  --font-sans: -apple-system, system-ui, sans-serif;
+  --font-mono: ui-monospace, Menlo, monospace;
+}
+
+html, body, #root { height: 100%; }
+body { background: var(--app); color: var(--text); font: 12px/1.4 var(--font-sans); font-variant-numeric: tabular-nums; overflow: hidden; cursor: default; user-select: none; }
+:focus-visible, [data-focus-visible] { outline: 2px solid var(--accent); outline-offset: -1px; }
+
+/* The window has no title bar, so the top strip moves it. */
+.drag { -webkit-app-region: drag; }
+.drag :is(input, button) { -webkit-app-region: no-drag; }
+
+.row-manifest { background: var(--row-manifest); }
+.row-audio { background: var(--row-audio); }
+.row-warning { background: var(--warn-row); }
+.row-error { background: var(--error-row); color: var(--error); }
+.row-aborted { color: var(--muted); }

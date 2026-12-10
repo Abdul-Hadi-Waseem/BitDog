@@ -1,0 +1,277 @@
+import assert from 'node:assert/strict';
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { after, before, test } from 'node:test';
+import { CAPTURE_FILE, SESSION_FILE, SESSIONS_FOLDER } from '../src/server/config.ts';
+import { startServer, type RunningServer } from '../src/server/server.ts';
+import { audioLayout, AudioLayout } from '../src/shared/audio.ts';
+import { Api, DocumentKind, FetchedBy, IncidentSource, RequestRole, SessionStatus } from '../src/shared/constants.ts';
+import { drmAnswer, Protection } from '../src/shared/drm.ts';
+import type { CaptureBatch } from '../src/shared/capture.ts';
+import { parseMedia } from '../src/shared/hls.ts';
+import { PlayerEventKind, qoeOf, stallCauses } from '../src/shared/playback.ts';
+import type { SavedSession, Session } from '../src/shared/session.ts';
+import { groupStreams } from '../src/shared/streams.ts';
+import { timingFindings, TimingCheck } from '../src/shared/timing.ts';
+import { TrackKind } from '../src/shared/tracks.ts';
+import { PDT_SHIFT_S, startSite, type Site } from './fixtures.ts';
+
+const WAIT_MS = 30_000;
+let site: Site;
+let elsewhere: Site;
+let dataDir: string;
+let bitdog: RunningServer;
+
+/** The newest saved session, and everything it captured. */
+const newest = () => join(dataDir, SESSIONS_FOLDER, readdirSync(join(dataDir, SESSIONS_FOLDER)).toSorted().at(-1)!);
+const savedSession = () => JSON.parse(readFileSync(join(newest(), SESSION_FILE), 'utf8')) as Session;
+const savedRequests = () => readFileSync(join(newest(), CAPTURE_FILE), 'utf8').trim().split('\n').flatMap((line) => (JSON.parse(line) as CaptureBatch).requests);
+
+before(async () => {
+  elsewhere = await startSite();
+  site = await startSite(elsewhere.origin);
+  dataDir = mkdtempSync(join(tmpdir(), 'bitdog-data-'));
+  bitdog = await startServer({ dataDir, headless: true, packets: false });
+});
+after(async () => {
+  await bitdog?.close();
+  site?.close();
+  elsewhere?.close();
+  rmSync(dataDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); // Chrome writes to its profile a moment longer
+});
+
+const post = (url: string, headers: Record<string, string> = {}) =>
+  fetch(bitdog.url + Api.session, { method: 'POST', body: JSON.stringify({ url }), headers: { 'content-type': 'application/json', ...headers } });
+
+/** Opens a URL the way the dashboard does and follows the live updates until `ready`. */
+async function open(url: string, ready: (session: Session) => boolean): Promise<Session> {
+  assert.equal((await post(url)).status, 202);
+  const events = await fetch(bitdog.url + Api.events, { headers: { accept: 'text/event-stream' }, signal: AbortSignal.timeout(WAIT_MS) });
+  let text = '';
+  let last: Session | null = null;
+  try {
+    for await (const chunk of events.body!.pipeThrough(new TextDecoderStream())) {
+      text += chunk;
+      const messages = text.split('\n\n');
+      text = messages.pop()!;
+      for (const message of messages.filter((m) => m.startsWith('data: '))) {
+        last = JSON.parse(message.slice('data: '.length)) as Session | null;
+        if (last?.input.url === url && ready(last)) return last;
+      }
+    }
+  } catch (err) {
+    throw new Error(`Not ready in time. Last session: ${JSON.stringify(last, null, 1)?.slice(0, 3000)}`, { cause: err });
+  }
+  throw new Error('The live updates ended early');
+}
+
+const complete = (s: Session) => s.documents.length === 4;
+
+test('finds the manifest a page plays and reads every playlist, also the ones the player skipped', async () => {
+  const session = await open(`${site.origin}/watch`, (s) => complete(s) && s.players.length > 0 && s.drmKeysAttached !== null);
+  const [stream, ...others] = groupStreams(session);
+  assert.equal(others.length, 0);
+  assert.equal(stream?.root.kind, DocumentKind.HlsMaster);
+  assert.equal(stream.root.url, `${site.origin}/hls/master.m3u8`);
+  assert.deepEqual(stream.playlists.map((p) => p.variant?.height ?? p.rendition?.type), [360, 180, 'AUDIO']);
+  assert.ok(stream.playlists.every((p) => p.document));
+  assert.ok(session.documents.some((d) => d.fetchedBy === FetchedBy.BitDog), 'the skipped rung was filled in');
+  assert.deepEqual(session.players.map((p) => p.name), ['hls.js']);
+  assert.equal(session.drmKeysAttached, false);
+  assert.deepEqual(session.failures, []);
+});
+
+test('finds a manifest with no extension and a plain-text type', async () => {
+  const session = await open(`${site.origin}/odd`, complete);
+  assert.equal(groupStreams(session)[0]?.root.url, `${site.origin}/hls/play?id=7`);
+});
+
+test('follows a live playlist behind a redirected manifest', async () => {
+  const session = await open(`${site.origin}/live`, (s) => complete(s) && s.documents.some((d) => d.playerLoads >= 3));
+  const [stream, ...others] = groupStreams(session);
+  assert.equal(others.length, 0);
+  assert.equal(stream?.root.requestedUrl, `${site.origin}/hls/moved.m3u8`);
+  assert.equal(stream.root.url, `${site.origin}/hls/live/master.m3u8`);
+  const reloaded = session.documents.find((d) => d.playerLoads >= 3)!;
+  assert.equal(parseMedia(reloaded.text, reloaded.url).endList, null);
+});
+
+test('stopping saves the session to its own folder', async () => {
+  const session = await open(`${site.origin}/watch`, complete);
+  await fetch(bitdog.url + Api.session, { method: 'DELETE' });
+  const saved = JSON.parse(readFileSync(join(dataDir, SESSIONS_FOLDER, session.id, SESSION_FILE), 'utf8')) as Session;
+  assert.equal(saved.status, SessionStatus.Ended);
+  assert.equal(saved.documents.length, 4);
+});
+
+test('a login survives a restart', async () => {
+  await open(`${site.origin}/login`, (s) => s.status === SessionStatus.Recording);
+  await new Promise((resolve) => setTimeout(resolve, 1500));
+  assert.ok(complete(await open(`${site.origin}/private`, complete)), 'and the next address opened');
+  await bitdog.close();
+  bitdog = await startServer({ dataDir, headless: true, packets: false });
+  assert.ok(complete(await open(`${site.origin}/private`, complete)));
+});
+
+test('reads a manifest address without a browser', async () => {
+  const session = await open(`${site.origin}/open/master.m3u8`, (s) => s.status === SessionStatus.Ended);
+  assert.equal(session.documents.length, 4);
+  assert.equal(session.drmKeysAttached, null);
+});
+
+test('tells separate audio from joint audio by reading the segments', async () => {
+  const tracksRead = (s: Session) => s.documents.filter((d) => d.tracks).length;
+  const separate = await open(`${site.origin}/open/master.m3u8`, (s) => tracksRead(s) === 3);
+  assert.equal(audioLayout(groupStreams(separate)[0]!).layout, AudioLayout.Separate);
+  const joint = await open(`${site.origin}/open/joint.m3u8`, (s) => tracksRead(s) === 1);
+  assert.equal(audioLayout(groupStreams(joint)[0]!).layout, AudioLayout.Joint);
+});
+
+test('records every request, what the segments really hold, and the player', async () => {
+  await open(`${site.origin}/watch`, (s) => complete(s) && s.drmKeysAttached !== null);
+  await new Promise((resolve) => setTimeout(resolve, 3000));
+  const session = await open(`${site.origin}/open/joint.m3u8`, (s) => s.status === SessionStatus.Ended);
+  assert.ok(session);
+  const folder = readdirSync(join(dataDir, SESSIONS_FOLDER)).toSorted().at(-2)!;
+  const batches = readFileSync(join(dataDir, SESSIONS_FOLDER, folder, CAPTURE_FILE), 'utf8').trim().split('\n').map((line) => JSON.parse(line) as CaptureBatch);
+  const requests = batches.flatMap((b) => b.requests);
+  assert.deepEqual(requests.map((r) => r.no), requests.map((_, i) => i + 1));
+  for (const role of [RequestRole.Manifest, RequestRole.Playlist, RequestRole.Init, RequestRole.Segment]) assert.ok(requests.some((r) => r.role === role), role);
+  const segment = requests.find((r) => r.role === RequestRole.Segment && r.tracks?.[0]?.kind === TrackKind.Video)!;
+  const [video] = segment.tracks!;
+  assert.deepEqual([video!.width, video!.height, video!.fps, video!.packets, video!.duration, video!.startsWithKeyframe], [640, 360, 25, 50, 2, true]);
+  assert.equal(segment.duration, 2);
+  assert.ok(segment.bytes! > 0 && segment.timing.firstByte !== undefined && segment.server && segment.protocol);
+  const samples = batches.flatMap((b) => b.samples);
+  assert.ok(samples.some((p) => p.height === 360 && p.buffer > 0 && p.frames > 0));
+  const saved = JSON.parse(readFileSync(join(dataDir, SESSIONS_FOLDER, folder, SESSION_FILE), 'utf8')) as Session;
+  assert.ok(saved.playback?.some((e) => e.kind === PlayerEventKind.Playing && e.height === 360), JSON.stringify(saved.playback));
+  assert.ok(qoeOf(saved.playback!, Infinity).startupMs! >= 0);
+});
+
+test('finds a cut audio frame, misaligned keyframes and a drifting clock', async () => {
+  const flagged = (s: Session) => s.documents.length === 4;
+  await open(`${site.origin}/timing`, flagged);
+  await new Promise((resolve) => setTimeout(resolve, 6000));
+  await fetch(bitdog.url + Api.session, { method: 'DELETE' });
+  const folder = readdirSync(join(dataDir, SESSIONS_FOLDER)).toSorted().at(-1)!;
+  const saved = JSON.parse(readFileSync(join(dataDir, SESSIONS_FOLDER, folder, SESSION_FILE), 'utf8')) as Session;
+  const requests = readFileSync(join(dataDir, SESSIONS_FOLDER, folder, CAPTURE_FILE), 'utf8').trim().split('\n').flatMap((line) => (JSON.parse(line) as CaptureBatch).requests);
+  const name = new Map(saved.documents.map((d) => [d.id, d.requestedUrl.split('/').at(-1)!]));
+  const { findings } = timingFindings({ requests, rungOf: (id) => name.get(id ?? '') ?? '', startedAt: Date.parse(saved.startedAt) });
+  const found = (check: TimingCheck) => findings.filter((f) => f.check === check);
+  assert.equal(found(TimingCheck.CutAudioFrame)[0]?.rung, 'audio.m3u8');
+  assert.match(found(TimingCheck.CutAudioFrame)[0]!.measured, /sequence 1 written as 0\.005 s/);
+  assert.match(found(TimingCheck.Misaligned)[0]!.rung, /video\.m3u8.*mis\.m3u8|mis\.m3u8.*video\.m3u8/);
+  const drift = found(TimingCheck.Drift)[0];
+  assert.equal(drift?.rung, 'video.m3u8');
+  assert.ok(Math.abs(Number.parseFloat(drift.measured) - PDT_SHIFT_S) <= 0.1, drift.measured);
+  assert.deepEqual(found(TimingCheck.TimestampGap), []);
+});
+
+test('a never-ending response does not hold up the list, and only real licences count', async () => {
+  const started = Date.now();
+  await open(`${site.origin}/feed`, (s) => complete(s));
+  await new Promise((resolve) => setTimeout(resolve, 4000));
+  await fetch(bitdog.url + Api.session, { method: 'DELETE' });
+  const requests = savedRequests();
+  const segments = requests.filter((r) => r.role === RequestRole.Segment);
+  assert.ok(segments.length >= 6, `${segments.length} segments recorded`);
+  assert.ok(segments.every((r) => Date.parse(savedSession().startedAt) + r.at < started + 30_000));
+  assert.ok(!requests.some((r) => r.url.includes('licenses')), 'a licence page is not a DRM licence');
+  const withHeader = requests.find((r) => 'x-axdrm-message' in r.requestHeaders);
+  assert.equal(withHeader?.requestHeaders['x-axdrm-message'], '(hidden by BitDog)');
+});
+
+test('reads a playlist that cuts one file into segments by byte ranges', async () => {
+  await open(`${site.origin}/ranges`, (s) => s.documents.length === 1);
+  await new Promise((resolve) => setTimeout(resolve, 4000));
+  await fetch(bitdog.url + Api.session, { method: 'DELETE' });
+  const requests = savedRequests().filter((r) => r.url.endsWith('/single.m4s'));
+  assert.equal(requests[0]?.role, RequestRole.Init);
+  const segments = requests.filter((r) => r.role === RequestRole.Segment);
+  assert.deepEqual(segments.map((r) => r.sequence), [0, 1, 2, 3]);
+  assert.ok(segments.every((r) => r.tracks?.[0]?.packets === 50), JSON.stringify(segments.map((r) => r.tracksError ?? r.tracks?.[0]?.packets)));
+});
+
+test('names the DRM system in use and reports a refused licence', async () => {
+  const session = await open(`${site.origin}/clearkey`, (s) => s.drmSystems.length > 0 && s.incidents.some((i) => i.source === IncidentSource.Drm) && complete(s));
+  const { protection, systems } = drmAnswer(session, groupStreams(session)[0]!);
+  assert.equal(protection, Protection.Drm);
+  assert.deepEqual(systems, ['ClearKey']);
+});
+
+test('measures a stall and names the late segment behind it', async () => {
+  const stalled = (s: Session) => qoeOf(s.playback ?? [], Infinity).stalls.some((st) => !st.ongoing);
+  await open(`${site.origin}/stall`, stalled);
+  await open(`${site.origin}/open/joint.m3u8`, (s) => s.status === SessionStatus.Ended);
+  const folder = readdirSync(join(dataDir, SESSIONS_FOLDER)).toSorted().at(-2)!;
+  const saved = JSON.parse(readFileSync(join(dataDir, SESSIONS_FOLDER, folder, SESSION_FILE), 'utf8')) as Session;
+  const requests = readFileSync(join(dataDir, SESSIONS_FOLDER, folder, CAPTURE_FILE), 'utf8').trim().split('\n').flatMap((line) => (JSON.parse(line) as CaptureBatch).requests);
+  const qoe = qoeOf(saved.playback!, Infinity);
+  assert.ok(qoe.startupMs! >= 0);
+  const [stall] = qoe.stalls;
+  assert.ok(stall!.end - stall!.start > 1000, JSON.stringify(stall));
+  const [cause] = stallCauses(stall!, requests);
+  assert.match(requests[cause!.no - 1]!.url, /seg_\d_2\.m4s$/);
+  assert.match(cause!.reason, /still downloading when the stall began/);
+});
+
+test('reports a missing segment and what Chrome says about a damaged one', async () => {
+  const session = await open(`${site.origin}/broken`, (s) => s.incidents.some((i) => i.status === 404) && s.incidents.some((i) => i.source === IncidentSource.Chrome));
+  const missing = session.incidents.find((i) => i.status === 404);
+  assert.equal(missing?.role, RequestRole.Segment);
+  assert.match(missing.url!, /seg_0_1\.m4s$/);
+});
+
+test('a playlist whose token changes on every reload stays one playlist', async () => {
+  const session = await open(`${site.origin}/rotating`, (s) => s.documents.some((d) => d.playerLoads >= 12) && complete(s));
+  assert.equal(groupStreams(session).length, 1);
+});
+
+test('never sends the login headers of one site to another', async () => {
+  await open(`${site.origin}/leak`, (s) => s.documents.length === 3);
+  const asked = elsewhere.seen.filter((r) => r.url === '/open/media_1.m3u8');
+  assert.ok(asked.length > 0);
+  assert.ok(asked.every((r) => !r.headers['access-token'] && !r.headers['x-session-id']));
+  assert.ok(site.seen.some((r) => r.url === '/hls/away.m3u8' && r.headers['access-token']), 'the site itself still gets them');
+});
+
+test('stopping does not wait for a server that never answers', async () => {
+  await open(`${site.origin}/slow.m3u8`, (s) => s.status === SessionStatus.Recording);
+  const started = Date.now();
+  await fetch(bitdog.url + Api.session, { method: 'DELETE' });
+  assert.ok(Date.now() - started < 2000);
+});
+
+test('reopens a saved session with everything it captured', async () => {
+  const listed = await (await fetch(bitdog.url + Api.saved)).json() as SavedSession[];
+  const timing = listed.find((s) => s.url.endsWith('/timing'))!;
+  assert.equal((await fetch(`${bitdog.url}${Api.saved}/${encodeURIComponent(timing.id)}`, { method: 'POST' })).status, 200);
+  assert.equal((await fetch(`${bitdog.url}${Api.saved}/..%2F..%2Fetc`, { method: 'POST' })).status, 404);
+  const session = await open(`${site.origin}/watch`, complete);
+  assert.ok(session, 'a new capture still starts afterwards');
+});
+
+test('a long live window does not make every update carry the whole playlist', async () => {
+  const session = await open(`${site.origin}/open/dvr.m3u8`, (s) => s.documents[0]?.facts?.segments === 5400);
+  assert.equal(session.documents[0]!.text, '', 'the update carries a summary, not the text');
+  assert.equal(session.documents[0]!.facts?.windowSeconds, 10_800);
+  const { text } = (await (await fetch(`${bitdog.url}${Api.documents}/${session.documents[0]!.id}`)).json()) as { text: string };
+  assert.ok(text.split('\n').length > 10_000, 'the text is there when asked for');
+  await fetch(bitdog.url + Api.session, { method: 'DELETE' });
+  assert.ok(readFileSync(join(newest(), SESSION_FILE), 'utf8').length < 20_000, 'nor is it rewritten into the session file');
+});
+
+test('says what went wrong', async () => {
+  const failed = (s: Session) => s.status === SessionStatus.Failed;
+  assert.match((await open(`${site.origin}/open/missing.m3u8`, failed)).error!, /HTTP 404/);
+  assert.match((await open('http://127.0.0.1:1/', failed)).error!, /Could not open the page/);
+});
+
+test('refuses other websites and addresses that are not web pages', async () => {
+  assert.equal((await post(`${site.origin}/watch`, { origin: 'https://evil.example' })).status, 403);
+  assert.equal((await post('file:///etc/passwd')).status, 400);
+  assert.equal((await post('')).status, 400);
+});

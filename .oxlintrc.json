@@ -1,0 +1,14 @@
+{
+  "plugins": ["typescript", "unicorn", "oxc", "react", "jsx-a11y", "import"],
+  "ignorePatterns": ["dist"],
+  "rules": {
+    // The address field is the only thing to do when the window opens.
+    "jsx-a11y/no-autofocus": "off",
+    // A scrolling region has to be focusable to be scrolled from the keyboard.
+    "jsx-a11y/no-noninteractive-tabindex": "off",
+    // Only matters with the React Compiler, which BitDog does not use.
+    "react/incompatible-library": "off",
+    // Fires on empty table cells, which are not controls.
+    "jsx-a11y/control-has-associated-label": "off"
+  }
+}

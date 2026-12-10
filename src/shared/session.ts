@@ -1,0 +1,86 @@
+import type { DocumentKind, FetchedBy, IncidentSource, InputKind, RequestRole, SESSION_VERSION, SessionStatus } from './constants.ts';
+import type { ServerStats } from './capture.ts';
+import type { MediaFacts } from './hls.ts';
+import type { TrackKind } from './tracks.ts';
+import type { PlayerEvent } from './playback.ts';
+import type { Finding, LivePoint } from './timing.ts';
+
+/** One manifest or playlist. Only the raw text is stored; everything shown about it is parsed from that text. */
+export type CapturedDocument = {
+  id: string;
+  kind: DocumentKind;
+  /** The URL asked for, which is what a master playlist lists. */
+  requestedUrl: string;
+  /** The URL that answered, after redirects. Relative URLs inside the text resolve against it. */
+  url: string;
+  /**
+   * The newest full text. The dashboard gets it for manifests only: a media playlist can be megabytes and change every
+   * few seconds, so the dashboard asks for it when it is opened, and works from `facts` otherwise.
+   */
+  text: string;
+  /** Media playlists: a summary of the newest text. */
+  facts?: MediaFacts;
+  /** Who first asked for it. */
+  fetchedBy: FetchedBy;
+  firstSeenAt: string;
+  /** When `text` was read. */
+  textAt: string;
+  /** How many times the page's player loaded it. */
+  playerLoads: number;
+  /** The kinds of track its segments hold, read once from the first bytes. Absent when they could not be read. */
+  tracks?: TrackKind[];
+};
+
+export type PlayerLibrary = { name: string; evidence: string };
+
+export type FetchFailure = { url: string; reason: string };
+
+/** Something that went wrong while the page was playing. The same failure again raises `count`. */
+export type Incident = {
+  id: string;
+  source: IncidentSource;
+  /** What the page, Chrome or the server said. */
+  message: string;
+  firstAt: string;
+  lastAt: string;
+  count: number;
+  /** For failed requests. `status` is missing when no answer came at all. */
+  role?: RequestRole;
+  url?: string;
+  status?: number;
+};
+
+/** Packet-level numbers, such as round-trip time, need a packet capture. */
+export type PacketCapture = { available: boolean; reason?: string };
+
+/** A session on disk, as the list of saved sessions shows it. */
+export type SavedSession = Pick<Session, 'id' | 'startedAt' | 'endedAt' | 'status'> & { url: string; documents: number; incidents: number };
+
+export type Session = {
+  version: typeof SESSION_VERSION;
+  id: string;
+  /** `headerNames`: extra headers the user had BitDog send, by name only. */
+  input: { url: string; kind: InputKind; headerNames?: string[] };
+  status: SessionStatus;
+  error?: string;
+  /** Something that makes this recording incomplete, such as a full disk. */
+  problem?: string;
+  startedAt: string;
+  endedAt?: string;
+  players: PlayerLibrary[];
+  /** True once a <video> has DRM keys attached; null when no <video> has been seen. */
+  drmKeysAttached: boolean | null;
+  /** The key systems those keys came from, as the page names them, such as `com.widevine.alpha`. */
+  drmSystems: string[];
+  incidents: Incident[];
+  /** The main video's own events, for startup time, rebuffering and quality switches. Missing in older sessions. */
+  playback?: PlayerEvent[];
+  packetCapture: PacketCapture;
+  /** Per server, from the packet capture. Empty without one. */
+  servers: ServerStats[];
+  /** Checks that need several requests, worked out by the engine. */
+  timing: { findings: Finding[]; behindLive: LivePoint[] };
+  documents: CapturedDocument[];
+  /** Playlists BitDog asked for itself and could not read. */
+  failures: FetchFailure[];
+};
