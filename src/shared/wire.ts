@@ -10,7 +10,10 @@ export function lightSession(session: Session): Session {
   return { ...session, documents: session.documents.map((d) => (d.kind === DocumentKind.HlsMedia ? { ...d, text: '' } : d)) };
 }
 
+/** Base64 of "WEBVTT": subtitle segments keep their first bytes, whose header carries X-TIMESTAMP-MAP. */
+const WEBVTT_HEAD = 'V0VCVlRU';
+
 /** A request as a list row: without the body text and bytes, which the dashboard asks for when the row is opened. */
-export function lightRequest({ text: _text, head: _head, ...request }: StreamRequest): StreamRequest {
-  return request;
+export function lightRequest({ text: _text, head, ...request }: StreamRequest): StreamRequest {
+  return head?.startsWith(WEBVTT_HEAD) ? { ...request, head } : request;
 }

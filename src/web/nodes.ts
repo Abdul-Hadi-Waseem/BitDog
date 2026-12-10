@@ -1,6 +1,8 @@
 import type { SegmentTrack, StreamRequest } from '../shared/capture.ts';
+import { CUSTOM_KEYS_NOTE, readCmcd } from '../shared/cmcd.ts';
 import { DocumentKind } from '../shared/constants.ts';
 import { documentKind, mediaFacts, parseMaster, parseMedia } from '../shared/hls.ts';
+import { timestampMapOf } from '../shared/issues.ts';
 import { TrackKind } from '../shared/tracks.ts';
 import { bitrate, bytes, ms, seconds } from './format.ts';
 import type { Row } from './rows.ts';
@@ -25,6 +27,8 @@ export function requestNodes(row: Row): Node[] {
     ...(r.tracks ?? []).flatMap((track, i) => trackNodes(track, i)),
     ...(r.tracksError ? [{ id: 'tracks', label: 'Media', value: r.tracksError }] : []),
     ...(r.text ? playlistNodes(r.text, r.url) : []),
+    ...cmcdNodes(r),
+    ...subtitleNodes(r.head),
     ...group('timing', 'Timing, measured by Chrome', [
       ['DNS lookup', ms(t.dns)], ['Connect', ms(t.connect)], ['of which TLS', ms(t.tls)], ['Wait for first byte', ms(t.firstByte)], ['Download', ms(t.download)], ['Total', ms(t.total)],
       ['Download speed', row.mbps && `${row.mbps.toFixed(1)} Mbps`], ['Against real time', row.speed && `${row.speed.toFixed(1)}×`], ['Connection', r.timing.connect === undefined ? 'reused' : 'new'],
@@ -38,12 +42,28 @@ export function requestNodes(row: Row): Node[] {
   ];
 }
 
+/** WebVTT segments: the header line that ties cue times to the video's timestamps. */
+function subtitleNodes(head: string | undefined): Node[] {
+  const map = head ? timestampMapOf(head) : undefined;
+  if (map === undefined) return [];
+  return group('subtitles', 'Subtitles, read from the segment', [['X-TIMESTAMP-MAP', map ? `MPEGTS ${map.MPEGTS}, LOCAL ${map.LOCAL} s` : 'missing: cue time 0 is taken as timestamp 0']]);
+}
+
 function trackNodes(t: SegmentTrack, index: number): Node[] {
   const video = t.kind === TrackKind.Video;
   return group(`track${index}`, video ? 'Video track, read from the segment' : 'Audio track, read from the segment', [
     ['Codec', t.codec], ['Resolution', video ? `${t.width}×${t.height}` : undefined], ['Frame rate', t.fps && `${t.fps} fps`], ['Sample rate', t.sampleRate && `${t.sampleRate} Hz`], ['Channels', t.channels],
     ['Bitrate', bitrate(t.kbps * 1000)], [video ? 'Frames' : 'Audio frames', t.packets], ['Duration', `${t.duration} s`], ['First timestamp', `${t.first} s`], ['Last timestamp', `${t.last} s`],
     ['Starts with a keyframe', video ? (t.startsWithKeyframe ? 'yes' : 'no') : undefined], ['Keyframes at', t.keyframes && (t.keyframes.map((k) => `${k} s`).join(', ') || 'none')],
+  ]);
+}
+
+function cmcdNodes(r: StreamRequest): Node[] {
+  const { fields, unreadable, custom } = readCmcd(r);
+  return group('cmcd', 'CMCD, sent by the player', [
+    ...fields.map(({ key, label, value }): Field => [`${label} (${key})`, value]),
+    ...unreadable.map(([name, value]): Field => [`${name}, not decoded`, value]),
+    ...(custom ? [[`${custom} more`, CUSTOM_KEYS_NOTE] as Field] : []),
   ]);
 }
 

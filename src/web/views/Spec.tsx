@@ -1,9 +1,7 @@
 import { useMemo } from 'react';
-import { DocumentKind, RequestRole } from '../../shared/constants.ts';
-import { parseMaster } from '../../shared/hls.ts';
-import { SpecStatus, specChecks, type SpecCheck, type SpecRung } from '../../shared/spec.ts';
-import { rungName, type Stream } from '../../shared/streams.ts';
-import { TrackKind } from '../../shared/tracks.ts';
+import { SpecStatus, specChecks, type SpecCheck } from '../../shared/spec.ts';
+import { specInputs } from '../../shared/specRungs.ts';
+import type { Stream } from '../../shared/streams.ts';
 import type { Row } from '../rows.ts';
 
 const SPEC_URL = 'https://developer.apple.com/documentation/http-live-streaming/hls-authoring-specification-for-apple-devices';
@@ -42,21 +40,6 @@ export function Spec({ stream, rows }: { stream: Stream | undefined; rows: Row[]
 }
 
 function checksOf(stream: Stream, rows: Row[]): SpecCheck[] {
-  const master = stream.root.kind === DocumentKind.HlsMaster ? parseMaster(stream.root.text, stream.root.url) : undefined;
-  const segments = Map.groupBy(rows.filter((r) => r.type === RequestRole.Segment && typeof r.status === 'number' && r.status < 400 && r.size && r.request.duration), (r) => r.request.documentId);
-  const playlists = stream.root.kind === DocumentKind.HlsMedia ? [{ url: stream.root.url, document: stream.root }] : stream.playlists;
-  const bitrates = (documentId: string | undefined) => (documentId ? (segments.get(documentId) ?? []) : []).map((r) => (r.size! * 8) / r.request.duration!);
-  const mean = (values: number[]) => (values.length ? values.reduce((a, b) => a + b, 0) / values.length : 0);
-  return specChecks(master, playlists.map((playlist): SpecRung => {
-    const own = (playlist.document && segments.get(playlist.document.id)) ?? [];
-    const videos = own.flatMap((r) => r.request.tracks?.filter((t) => t.kind === TrackKind.Video) ?? []);
-    // BANDWIDTH counts the variant's separate audio too, so its average is added to each video segment.
-    const audio = playlist.variant?.audioGroup ? playlists.find((p) => p.rendition?.type === 'AUDIO' && p.rendition.groupId === playlist.variant!.audioGroup && bitrates(p.document?.id).length) : undefined;
-    const audioRate = mean(bitrates(audio?.document?.id));
-    return {
-      name: rungName(playlist), variant: playlist.variant, facts: playlist.document?.facts, video: Boolean(playlist.document?.tracks?.includes(TrackKind.Video)),
-      segmentBitrates: bitrates(playlist.document?.id).map((rate) => rate + audioRate),
-      segmentsStartWithKeyframe: videos.length ? videos.every((t) => t.startsWithKeyframe) : undefined,
-    };
-  }));
+  const { master, rungs } = specInputs(stream, rows.map((r) => r.request));
+  return specChecks(master, rungs);
 }

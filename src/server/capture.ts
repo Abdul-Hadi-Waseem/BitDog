@@ -1,11 +1,11 @@
 import PQueue from 'p-queue';
 import type { CaptureBatch, StreamRequest } from '../shared/capture.ts';
 import { lightRequest } from '../shared/wire.ts';
-import { DocumentKind, FetchedBy, InputKind } from '../shared/constants.ts';
+import { DocumentKind, FetchedBy, InputKind, THROTTLE_NEEDS_PAGE, type Throttle } from '../shared/constants.ts';
 import { parseMedia } from '../shared/hls.ts';
 import type { Session } from '../shared/session.ts';
 import { isHttpUrl } from '../shared/streams.ts';
-import { capturePage, NO_BROWSER } from './browser.ts';
+import { capturePage, NO_BROWSER, type PageCapture } from './browser.ts';
 import { isManifestPath } from './detect.ts';
 import { directFetcher } from './fetch.ts';
 import { Follower } from './follower.ts';
@@ -25,6 +25,7 @@ export class CaptureEngine {
   /** A saved session being looked at instead of a live one. */
   #viewing: { session: Session; capture: CaptureBatch } | undefined;
   #stopCapture: (() => Promise<void>) | undefined;
+  #throttle: PageCapture['throttle'] | undefined;
   /** Cuts short a slow server, so Stop and Quit never wait for it. */
   #abort = new AbortController();
   readonly #queue = new PQueue({ concurrency: 1 });
@@ -68,11 +69,24 @@ export class CaptureEngine {
       const recorder: Recorder = new Recorder(this.#options.dataDir, url, kind, Object.keys(headers), { onChange: () => this.#events.onSession(recorder.session), onCapture: this.#events.onCapture });
       this.#recorder = recorder;
       try {
-        this.#stopCapture = kind === InputKind.Manifest ? await readManifest(recorder, url, signal, headers, this.#options.packets) : await capturePage(recorder, url, this.#options);
+        if (kind === InputKind.Manifest) this.#stopCapture = await readManifest(recorder, url, signal, headers, this.#options.packets);
+        else ({ stop: this.#stopCapture, throttle: this.#throttle } = await capturePage(recorder, url, this.#options));
       } catch (err) {
         recorder.end(signal.aborted ? undefined : explain(err as Error));
       }
     });
+  }
+
+  /** Limits the network of the page being captured, and notes when. Returns what went wrong, or null. */
+  async throttle(name: string, limit: Throttle | null): Promise<string | null> {
+    const recorder = this.#recorder;
+    if (this.#viewing || !recorder || recorder.ended) return 'Nothing is being captured.';
+    if (!this.#throttle) return recorder.session.input.kind === InputKind.Manifest ? THROTTLE_NEEDS_PAGE : 'The page is still opening.';
+    await this.#throttle(limit);
+    // Saved with the session's next write, which Stop always makes.
+    (recorder.session.throttle ??= []).push({ at: Date.now() - Date.parse(recorder.session.startedAt), name, limit });
+    this.#events.onSession(recorder.session);
+    return null;
   }
 
   stop(): Promise<void> {
@@ -97,6 +111,7 @@ export class CaptureEngine {
   async #stopCurrent(): Promise<void> {
     await this.#stopCapture?.();
     this.#stopCapture = undefined;
+    this.#throttle = undefined;
     this.#recorder?.end();
   }
 }

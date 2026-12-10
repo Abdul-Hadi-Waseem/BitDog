@@ -129,3 +129,22 @@ test('shows the segment grid, playlist reloads and spec checks', async () => {
   await page.getByRole('row', { name: /MUST 9\.1 Every EXT-X-STREAM-INF has CODECS/ }).waitFor();
   assert.deepEqual(errors, []);
 });
+
+test('reads each playlist load once for the Ads view, across tab switches', async () => {
+  await openStream('/live');
+  await page.getByRole('tab', { name: 'Monitor', selected: true }).waitFor();
+  const read: string[] = [];
+  const count = (request: { url: () => string }) => { if (/\/api\/requests\/\d+$/.test(request.url())) read.push(request.url()); };
+  // Only fetches that finished count: one cut short by leaving the tab is read again, as it should be.
+  page.on('requestfinished', count);
+  await page.getByRole('tab', { name: 'Ads' }).click();
+  await page.getByText(/^No ad markers/).waitFor();
+  await page.getByRole('tab', { name: 'Monitor' }).click();
+  await page.getByRole('tab', { name: 'Ads' }).click();
+  await page.getByText(/^No ad markers/).waitFor();
+  await page.waitForTimeout(500);
+  page.off('requestfinished', count);
+  assert.ok(read.length > 0);
+  assert.equal(new Set(read).size, read.length, 'no load is fetched twice');
+  assert.deepEqual(errors, []);
+});

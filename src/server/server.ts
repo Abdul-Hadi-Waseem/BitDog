@@ -2,12 +2,15 @@ import { fileURLToPath } from 'node:url';
 import { fastifySSE, type SSEMessage } from '@fastify/sse';
 import fastifyStatic from '@fastify/static';
 import fastify, { type FastifyReply } from 'fastify';
-import { Api, CAPTURE_EVENT } from '../shared/constants.ts';
+import { Api, CAPTURE_EVENT, THROTTLE_PRESETS, ThrottlePreset } from '../shared/constants.ts';
+import type { CaptureBatch } from '../shared/capture.ts';
+import type { Session } from '../shared/session.ts';
 import { lightSession } from '../shared/wire.ts';
 import { HEADER_NAME } from '../shared/headers.ts';
 import { CaptureEngine, normaliseUrl, type CaptureOptions } from './capture.ts';
 import { Limits, LOOPBACK, LOOPBACK_NAMES } from './config.ts';
-import { listSaved } from './saved.ts';
+import { renderReport } from './report.ts';
+import { listSaved, loadSaved } from './saved.ts';
 import { setupState, startSetup } from './setup.ts';
 import { SetupAction } from '../shared/setup.ts';
 
@@ -19,6 +22,12 @@ const PAGE_HEADERS = {
 const START_BODY = {
   type: 'object', required: ['url'],
   properties: { url: { type: 'string' }, headers: { type: 'object', additionalProperties: { type: 'string' }, maxProperties: 20 } },
+} as const;
+/** A preset by name, or a custom limit. Chrome takes up to a few Gbps; anything sensible fits. */
+const THROTTLE_BODY = {
+  type: 'object', additionalProperties: false,
+  properties: { preset: { enum: Object.values(ThrottlePreset) }, mbps: { type: 'number', exclusiveMinimum: 0, maximum: 10_000 }, latencyMs: { type: 'number', minimum: 0, maximum: 10_000 } },
+  oneOf: [{ required: ['preset'] }, { required: ['mbps'] }],
 } as const;
 /** A header the user may not set: the browser or the connection owns these. */
 const RESERVED_HEADER = /^(host|connection|content-length|transfer-encoding|upgrade|range)$/i;
@@ -73,6 +82,22 @@ export async function startServer(options: CaptureOptions & { port?: number }): 
   app.post<{ Params: { id: string } }>(`${Api.saved}/:id`, async (request, reply) => {
     if (!(await engine.open(request.params.id))) return reply.code(404).send({ message: 'That session is not on this Mac any more.' });
     return { message: 'Opened' };
+  });
+  const report = (reply: FastifyReply, session: Session, capture: CaptureBatch) =>
+    reply.type('text/html; charset=utf-8').header('content-disposition', `attachment; filename="bitdog-${session.id}.html"`).send(renderReport(session, capture));
+  app.get(Api.report, async (_request, reply) => {
+    const { session, capture } = engine;
+    return session && capture ? report(reply, session, capture) : reply.code(404).send({ message: 'Nothing has been captured yet.' });
+  });
+  app.get<{ Params: { id: string } }>(`${Api.saved}/:id/report`, async (request, reply) => {
+    const saved = loadSaved(options.dataDir, request.params.id);
+    return saved ? report(reply, saved.session, saved.capture) : reply.code(404).send({ message: 'That session is not on this Mac any more.' });
+  });
+  app.post<{ Body: { preset?: ThrottlePreset; mbps?: number; latencyMs?: number } }>(Api.throttle, { schema: { body: THROTTLE_BODY } }, async (request, reply) => {
+    const { preset, mbps, latencyMs = 0 } = request.body;
+    const { name, limit } = preset ? THROTTLE_PRESETS[preset] : { name: `${mbps} Mbps, ${latencyMs} ms`, limit: { mbps: mbps!, latencyMs } };
+    const problem = await engine.throttle(name, limit);
+    return problem ? reply.code(409).send({ message: problem }) : { message: name };
   });
   app.delete(Api.session, async () => {
     await engine.stop();

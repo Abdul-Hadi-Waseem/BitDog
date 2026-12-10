@@ -57,13 +57,34 @@ export type MediaPlaylist = {
   /** Addresses of plain key files; DRM systems use other schemes. */
   keyUrls: string[];
   segments: Segment[];
+  /** Low latency: the segment still being made, with the parts listed so far and the hinted next part. */
+  unfinished: { sequence: number; parts: string[] } | null;
   firstSegmentLine?: number;
   /** Segments a low-latency delta update left out of this text (EXT-X-SKIP). */
   skippedSegments: number;
   independentSegments: boolean;
   /** Seconds of media listed. */
   windowSeconds: number;
+  /** Null unless the playlist has EXT-X-PART-INF or EXT-X-SERVER-CONTROL. */
+  lowLatency: LowLatency | null;
   error?: string;
+};
+
+/** Low-latency HLS (RFC 8216bis): the playlist's promises, and the newest part it lists. Seconds. */
+export type LowLatency = {
+  partTarget?: number;
+  canBlockReload: boolean;
+  holdBack?: number;
+  partHoldBack?: number;
+  canSkipUntil?: number;
+  /** Parts in the last finished segment that has any. */
+  partsPerSegment?: number;
+  longestPart?: number;
+  /** The newest part: its parent segment's sequence and its index in that segment. */
+  lastPart?: { msn: number; part: number };
+  /** EXT-X-PRELOAD-HINT TYPE=PART: the part the server will send next. */
+  preloadHint?: string;
+  renditionReports: { url: string; lastMsn?: number; lastPart?: number }[];
 };
 
 const NO_ENCRYPTION = 'NONE';
@@ -127,6 +148,7 @@ export function parseMedia(text: string, baseUrl: string): MediaPlaylist {
     url: resolveUrl(s.uri, baseUrl), sequence: s.mediaSequenceNumber, duration: s.duration, programDateTime: s.programDateTime, discontinuity: Boolean(s.discontinuity),
     range: s.byterange ?? undefined, parts: (s.parts ?? []).map((part) => resolveUrl(part.uri, baseUrl)),
   }));
+  const open = media?.segments.findLast((s) => !s.uri && s.parts?.length);
   const map = media?.segments.find((s) => s.map)?.map;
   const initUri = map?.uri;
   const initUrl = initUri ? resolveUrl(initUri, baseUrl) : null;
@@ -135,6 +157,7 @@ export function parseMedia(text: string, baseUrl: string): MediaPlaylist {
   return {
     format: formatLine === undefined ? null : { value: formatOf(initUrl, segments[0]?.url ?? ''), line: formatLine },
     initUrl, initRange: map?.byterange ?? undefined, segments, firstSegmentLine,
+    unfinished: open ? { sequence: open.mediaSequenceNumber, parts: open.parts.map((part) => resolveUrl(part.uri, baseUrl)) } : null,
     targetDuration: sourced('EXT-X-TARGETDURATION', media?.targetDuration),
     mediaSequence: sourced('EXT-X-MEDIA-SEQUENCE', media?.mediaSequenceBase),
     playlistType: sourced<string>('EXT-X-PLAYLIST-TYPE', media?.playlistType),
@@ -146,7 +169,24 @@ export function parseMedia(text: string, baseUrl: string): MediaPlaylist {
     skippedSegments: media?.skip ?? 0,
     independentSegments: tags('EXT-X-INDEPENDENT-SEGMENTS').length > 0,
     windowSeconds: segments.reduce((sum, s) => sum + s.duration, 0),
+    lowLatency: media ? lowLatencyOf(media, baseUrl) : null,
     error: media ? undefined : errorOf(playlist),
+  };
+}
+
+function lowLatencyOf(media: HLS.types.MediaPlaylist, baseUrl: string): LowLatency | null {
+  const { partTargetDuration: partTarget, lowLatencyCompatibility: control, renditionReports } = media;
+  if (partTarget === undefined && !control) return null;
+  // The last segment may be unfinished: only its parts are listed so far, then the hint for the next one.
+  const parts = media.segments.flatMap((s) => s.parts.filter((p) => !p.hint).map((p, index) => ({ ...p, msn: s.mediaSequenceNumber, index })));
+  const last = parts.at(-1);
+  const hint = media.segments.at(-1)?.parts.find((p) => p.hint);
+  const durations = parts.flatMap((p) => p.duration ?? []);
+  return {
+    partTarget, canBlockReload: Boolean(control?.canBlockReload), holdBack: control?.holdBack, partHoldBack: control?.partHoldBack, canSkipUntil: control?.canSkipUntil,
+    partsPerSegment: media.segments.findLast((s) => s.uri && s.parts.length)?.parts.length, longestPart: durations.length ? Math.max(...durations) : undefined,
+    lastPart: last && { msn: last.msn, part: last.index }, preloadHint: hint && resolveUrl(hint.uri, baseUrl),
+    renditionReports: renditionReports.map((r) => ({ url: resolveUrl(r.uri, baseUrl), lastMsn: r.lastMSN, lastPart: r.lastPart })),
   };
 }
 
@@ -166,6 +206,7 @@ export type MediaFacts = {
   longestSegment?: number;
   independentSegments: boolean;
   keys: Pick<EncryptionKey, 'method' | 'keyFormat'>[];
+  lowLatency?: LowLatency;
   error?: string;
 };
 
@@ -175,7 +216,8 @@ export function mediaFacts(media: MediaPlaylist): MediaFacts {
     format: media.format?.value, targetDuration: media.targetDuration?.value, segments: media.segments.length + media.skippedSegments, windowSeconds: media.windowSeconds,
     firstSequence: media.segments[0]?.sequence, lastSequence: media.segments.at(-1)?.sequence, programDateTime: media.programDateTime !== null,
     discontinuities: media.discontinuities.length, longestSegment: media.segments.length ? Math.max(...media.segments.map((s) => s.duration)) : undefined,
-    independentSegments: media.independentSegments, keys: media.keys.map(({ method, keyFormat }) => ({ method, keyFormat })), error: media.error,
+    independentSegments: media.independentSegments, keys: media.keys.map(({ method, keyFormat }) => ({ method, keyFormat })),
+    lowLatency: media.lowLatency ?? undefined, error: media.error,
   };
 }
 

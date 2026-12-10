@@ -1,7 +1,7 @@
 import type { SegmentTrack, StreamRequest } from './capture.ts';
-import { RequestRole } from './constants.ts';
+import { RequestRole, type ThrottleChange } from './constants.ts';
 import { parseMedia, type MediaPlaylist } from './hls.ts';
-import { Severity } from './issues.ts';
+import { limitAt, Severity, underLimit } from './issues.ts';
 import { TrackKind } from './tracks.ts';
 
 /** Chromium treats an audio jump longer than this many times the last frame's own length as a break. */
@@ -20,8 +20,10 @@ export type Finding = { check: TimingCheck; severity: Severity; rung: string; me
 /** One playlist load: how far the newest segment was behind the clock. */
 export type LivePoint = { at: number; rung: string; seconds: number };
 
-/** `rungOf` names a playlist by its document id. `startedAt` turns request times into clock times. */
-export type TimingInput = { requests: StreamRequest[]; rungOf: (documentId: string | undefined) => string; startedAt: number };
+/** `rungOf` names a playlist by its document id. `startedAt` turns request times into clock times. `throttle` is the session's network limits. */
+export type TimingInput = { requests: StreamRequest[]; rungOf: (documentId: string | undefined) => string; startedAt: number; throttle?: ThrottleChange[] };
+/** Checks a slow network alone can trip. */
+const NETWORK_BOUND: ReadonlySet<TimingCheck> = new Set([TimingCheck.SequenceGap, TimingCheck.Stalled, TimingCheck.BehindLive]);
 
 const s = (value: number, digits = 3) => `${Number(value.toFixed(digits))} s`;
 
@@ -40,7 +42,8 @@ function withTexts(requests: StreamRequest[]): StreamRequest[] {
 
 export function timingFindings(input: TimingInput): { findings: Finding[]; behindLive: LivePoint[] } {
   const behindLive = liveDistance(input);
-  return { findings: [...segmentChecks(input), ...playlistChecks(input), ...alignment(input), ...farBehind(behindLive, input)], behindLive };
+  const findings = [...segmentChecks(input), ...playlistChecks(input), ...alignment(input), ...farBehind(behindLive, input)];
+  return { findings: findings.map((f) => (NETWORK_BOUND.has(f.check) ? underLimit(f, limitAt(input.throttle, f.at)) : f)), behindLive };
 }
 
 /** Consecutive segments of each rung, compared with each other. */

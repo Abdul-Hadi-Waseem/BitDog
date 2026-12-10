@@ -1,4 +1,4 @@
-import type { DocumentKind, FetchedBy, IncidentSource, InputKind, RequestRole, SESSION_VERSION, SessionStatus } from './constants.ts';
+import type { DocumentKind, ThrottleChange, FetchedBy, IncidentSource, InputKind, RequestRole, SESSION_VERSION, SessionStatus } from './constants.ts';
 import type { ServerStats } from './capture.ts';
 import type { MediaFacts } from './hls.ts';
 import type { TrackKind } from './tracks.ts';
@@ -73,6 +73,8 @@ export type Session = {
   /** The key systems those keys came from, as the page names them, such as `com.widevine.alpha`. */
   drmSystems: string[];
   incidents: Incident[];
+  /** Network limits set during a page capture, oldest first. */
+  throttle?: ThrottleChange[];
   /** The main video's own events, for startup time, rebuffering and quality switches. Missing in older sessions. */
   playback?: PlayerEvent[];
   packetCapture: PacketCapture;

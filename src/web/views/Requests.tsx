@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { Input, SearchField, ToggleButton } from 'react-aria-components';
 import { Group, Panel, Separator } from 'react-resizable-panels';
 import type { StreamRequest } from '../../shared/capture.ts';
+import { cmcdNote } from '../../shared/cmcd.ts';
 import { Api } from '../../shared/constants.ts';
 import type { PacketCapture } from '../../shared/session.ts';
 import { useFetched } from '../useSession.ts';
@@ -37,6 +38,7 @@ const COLUMNS: ColDef<Row>[] = [
   { field: 'cdn', headerName: 'CDN', width: 110 },
   { field: 'protocol', headerName: 'Protocol', width: 78 },
   { field: 'server', headerName: 'Server', width: 140 },
+  { field: 'cmcd', headerName: 'CMCD', width: 90, headerTooltip: 'Common Media Client Data the player sent: its session id, or yes.' },
   { field: 'file', headerName: 'File', minWidth: 180, flex: 1 },
 ];
 /** Rows per page: a long session holds tens of thousands. */
@@ -65,6 +67,7 @@ export function Requests({ rows, pageOpened, packets }: { rows: Row[]; pageOpene
   return (
     <div className="flex h-full flex-col">
       <CaptureNote rows={rows} packets={packets} />
+      <CmcdNote rows={rows} />
       {!pageOpened && <p className="border-b border-line px-3 py-1 text-muted">No page was opened, so BitDog plays the player’s part: it reloads every playlist and fetches each new segment of every rung itself.</p>}
       <div className="flex items-center gap-2 border-b border-line px-2 py-1.5">
         <SearchField aria-label="Filter" value={query} onChange={setQuery} className="min-w-0 flex-1">
@@ -94,6 +97,12 @@ export function Requests({ rows, pageOpened, packets }: { rows: Row[]; pageOpene
       </Group>
     </div>
   );
+}
+
+/** Whether the player sends CMCD, which ties its requests to CDN logs. */
+function CmcdNote({ rows }: { rows: Row[] }) {
+  const note = useMemo(() => cmcdNote(rows.map((r) => r.request)), [rows]);
+  return note && <p className="border-b border-line px-3 py-1 text-muted">{note}</p>;
 }
 
 /** Every time in this list comes from Chrome. Says what packet capture would add, and why it is missing. */

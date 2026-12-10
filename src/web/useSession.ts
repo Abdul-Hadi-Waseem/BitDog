@@ -1,6 +1,6 @@
 import { useEffect, useReducer, useState } from 'react';
 import type { CaptureBatch, PlayerSample, StreamRequest } from '../shared/capture.ts';
-import { Api, CAPTURE_EVENT } from '../shared/constants.ts';
+import { Api, CAPTURE_EVENT, type ThrottlePreset } from '../shared/constants.ts';
 import type { SavedSession, Session } from '../shared/session.ts';
 
 /** `connected` is false when the engine stopped answering. */
@@ -64,6 +64,16 @@ export async function openSaved(id: string): Promise<string | null> {
 export async function listSaved(): Promise<SavedSession[]> {
   const response = await fetch(Api.saved);
   return response.ok ? ((await response.json()) as SavedSession[]) : [];
+}
+
+/** A preset by name, or a custom limit. Returns what went wrong, or null. */
+export async function setThrottle(body: { preset: ThrottlePreset } | { mbps: number; latencyMs: number }): Promise<string | null> {
+  return send({ method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }, Api.throttle);
+}
+
+/** The report of the session on screen, or of a saved one. */
+export function reportUrl(savedId?: string): string {
+  return savedId ? `${Api.saved}/${encodeURIComponent(savedId)}/report` : Api.report;
 }
 
 export async function stopSession(): Promise<string | null> {

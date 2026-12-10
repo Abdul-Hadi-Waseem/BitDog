@@ -28,6 +28,24 @@ export type IncidentSource = (typeof IncidentSource)[keyof typeof IncidentSource
 export const CacheResult = { Hit: 'hit', Miss: 'miss', Unknown: 'unknown' } as const;
 export type CacheResult = (typeof CacheResult)[keyof typeof CacheResult];
 
-export const Api = { session: '/api/session', events: '/api/events', saved: '/api/saved', requests: '/api/requests', documents: '/api/documents', setup: '/api/setup' } as const;
+export const Api = { session: '/api/session', events: '/api/events', saved: '/api/saved', requests: '/api/requests', documents: '/api/documents', setup: '/api/setup', report: '/api/report', throttle: '/api/throttle' } as const;
 /** The live update that carries new rows; the plain update carries the session itself. */
 export const CAPTURE_EVENT = 'capture';
+
+/** A network limit for page captures, applied by Chrome itself. Mbps down and up; latency added to each request. */
+export type Throttle = { mbps: number; latencyMs: number };
+/** When the limit changed, in ms since the session started. `limit` is null when it was turned off. */
+export type ThrottleChange = { at: number; name: string; limit: Throttle | null };
+
+export const ThrottlePreset = { Off: 'off', Slow3g: 'slow-3g', Fast3g: 'fast-3g', Fast4g: 'fast-4g', Dsl: 'dsl' } as const;
+export type ThrottlePreset = (typeof ThrottlePreset)[keyof typeof ThrottlePreset];
+/** Figures close to Chrome DevTools' own presets. */
+export const THROTTLE_PRESETS: Readonly<Record<ThrottlePreset, { name: string; limit: Throttle | null }>> = {
+  [ThrottlePreset.Off]: { name: 'No limit', limit: null },
+  [ThrottlePreset.Slow3g]: { name: 'Slow 3G, 0.4 Mbps, 400 ms', limit: { mbps: 0.4, latencyMs: 400 } },
+  [ThrottlePreset.Fast3g]: { name: 'Fast 3G, 1.6 Mbps, 150 ms', limit: { mbps: 1.6, latencyMs: 150 } },
+  [ThrottlePreset.Dsl]: { name: 'DSL, 5 Mbps, 40 ms', limit: { mbps: 5, latencyMs: 40 } },
+  [ThrottlePreset.Fast4g]: { name: 'Fast 4G, 9 Mbps, 85 ms', limit: { mbps: 9, latencyMs: 85 } },
+};
+/** Throttling needs Chrome: a manifest address is read by BitDog itself. */
+export const THROTTLE_NEEDS_PAGE = 'Network limits work on page captures only: open the web page that plays the stream, not the manifest address.';

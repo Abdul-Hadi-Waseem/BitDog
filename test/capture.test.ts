@@ -3,10 +3,13 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
+import { EventEmitter } from 'node:events';
+import type { BrowserContext } from 'playwright-core';
+import { networkThrottle } from '../src/server/browser.ts';
 import { CAPTURE_FILE, SESSION_FILE, SESSIONS_FOLDER } from '../src/server/config.ts';
 import { startServer, type RunningServer } from '../src/server/server.ts';
 import { audioLayout, AudioLayout } from '../src/shared/audio.ts';
-import { Api, DocumentKind, FetchedBy, IncidentSource, RequestRole, SessionStatus } from '../src/shared/constants.ts';
+import { Api, DocumentKind, FetchedBy, IncidentSource, RequestRole, SessionStatus, THROTTLE_NEEDS_PAGE, THROTTLE_PRESETS, ThrottlePreset } from '../src/shared/constants.ts';
 import { drmAnswer, Protection } from '../src/shared/drm.ts';
 import type { CaptureBatch } from '../src/shared/capture.ts';
 import { parseMedia } from '../src/shared/hls.ts';
@@ -270,8 +273,50 @@ test('says what went wrong', async () => {
   assert.match((await open('http://127.0.0.1:1/', failed)).error!, /Could not open the page/);
 });
 
+test('throttle: a frame that moved to another site gets a fresh CDP session, not its detached one', async () => {
+  const frame = {};
+  const page = Object.assign(new EventEmitter(), { mainFrame: () => ({}), frames: () => [page.mainFrame(), frame] });
+  const sent: number[] = [];
+  let opened = 0;
+  let detached = false;
+  const context = Object.assign(new EventEmitter(), {
+    pages: () => [page],
+    newCDPSession: async () => {
+      const id = opened++;
+      // Session 1 is the frame's first one; it detaches once the frame moves to another process.
+      return { send: async () => { if (detached && id === 1) throw new Error('Target closed'); sent.push(id); } };
+    },
+  }) as unknown as BrowserContext;
+  await networkThrottle(context)(THROTTLE_PRESETS[ThrottlePreset.Slow3g].limit);
+  assert.deepEqual(sent, [0, 1]);
+  detached = true;
+  page.emit('framenavigated', frame);
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.deepEqual(sent, [0, 1, 2]);
+});
+
 test('refuses other websites and addresses that are not web pages', async () => {
   assert.equal((await post(`${site.origin}/watch`, { origin: 'https://evil.example' })).status, 403);
   assert.equal((await post('file:///etc/passwd')).status, 400);
   assert.equal((await post('')).status, 400);
+});
+
+test('throttle: limits the page network, notes when, and refuses without a page', async () => {
+  const throttle = (body: object) => fetch(bitdog.url + Api.throttle, { method: 'POST', body: JSON.stringify(body), headers: { 'content-type': 'application/json' } });
+  await open(`${site.origin}/slow.m3u8`, (s) => s.status === SessionStatus.Recording);
+  const refused = await throttle({ preset: ThrottlePreset.Slow3g });
+  assert.equal(refused.status, 409);
+  assert.equal(((await refused.json()) as { message: string }).message, THROTTLE_NEEDS_PAGE);
+  assert.equal((await throttle({ preset: 'dial-up' })).status, 400);
+
+  await open(`${site.origin}/live`, complete);
+  assert.equal((await throttle({ preset: ThrottlePreset.Slow3g })).status, 200);
+  await new Promise((resolve) => setTimeout(resolve, 5000));
+  assert.equal((await throttle({ mbps: 50, latencyMs: 0 })).status, 200);
+  await fetch(bitdog.url + Api.session, { method: 'DELETE' });
+  const changes = savedSession().throttle!;
+  assert.deepEqual(changes.map((c) => c.limit), [THROTTLE_PRESETS[ThrottlePreset.Slow3g].limit, { mbps: 50, latencyMs: 0 }]);
+  const [slow, fast] = changes;
+  const during = savedRequests().filter((r) => !r.fetchedBy && r.at > slow!.at && r.at < fast!.at - 1000 && r.timing.firstByte !== undefined); // A request in flight when the limit lifts finishes early.
+  assert.ok(during.length > 0 && during.every((r) => r.timing.firstByte! >= THROTTLE_PRESETS[ThrottlePreset.Slow3g].limit!.latencyMs * 0.9), JSON.stringify(during.map((r) => [r.url, r.timing])));
 });

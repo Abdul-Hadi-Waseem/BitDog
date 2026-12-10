@@ -267,7 +267,7 @@ export class Recorder {
    */
   #index(document: CapturedDocument, text: string, url: string): void {
     if (document.kind !== DocumentKind.HlsMedia) return;
-    const { segments, initUrl, initRange, keyUrls, keys } = parseMedia(text, url);
+    const { segments, initUrl, initRange, keyUrls, keys, unfinished, lowLatency } = parseMedia(text, url);
     const { id: documentId } = document;
     const init = initUrl ? rangeKey(initUrl, initRange) : null;
     if (init) this.#remember(init, { role: RequestRole.Init, documentId });
@@ -282,6 +282,10 @@ export class Recorder {
       s.parts.forEach((part) => this.#remember(part, { ...listed, role: RequestRole.Part }));
       if (pdt !== undefined) pdt += s.duration * 1000;
     }
+    // Parts of the segment still being made, and the hinted next part, are fetched before it is listed whole.
+    const partOf = { role: RequestRole.Part, documentId, initUrl: init, encrypted: keys.length > 0 };
+    unfinished?.parts.forEach((part) => this.#remember(part, { ...partOf, sequence: unfinished.sequence }));
+    if (lowLatency?.preloadHint) this.#remember(lowLatency.preloadHint, { ...partOf, sequence: unfinished?.sequence ?? (segments.at(-1)?.sequence ?? 0) + 1 });
   }
 
   #remember(key: string, listed: Listed): void {
@@ -296,7 +300,7 @@ export class Recorder {
       this.#timingTimer = undefined;
       const streams = groupStreams(this.session);
       const playlists = new Map(streams.flatMap((s) => s.playlists).flatMap((p) => (p.document ? [[p.document.id, rungName(p)] as const] : [])));
-      const { findings, behindLive } = timingFindings({ requests: this.#requests, rungOf: (id) => (id && playlists.get(id)) || '', startedAt: Date.parse(this.session.startedAt) });
+      const { findings, behindLive } = timingFindings({ requests: this.#requests, rungOf: (id) => (id && playlists.get(id)) || '', startedAt: Date.parse(this.session.startedAt), throttle: this.session.throttle });
       this.session.timing = { findings, behindLive: behindLive.slice(-Limits.livePoints) };
       this.#changed();
     }, Timing.checksMs);

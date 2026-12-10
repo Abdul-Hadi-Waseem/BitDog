@@ -1,6 +1,8 @@
 import { filter, parse } from 'liqe';
 import type { StreamRequest } from '../shared/capture.ts';
-import { findIssues, Severity, type Issue } from '../shared/issues.ts';
+import { readCmcd } from '../shared/cmcd.ts';
+import type { ThrottleChange } from '../shared/constants.ts';
+import { findIssues, limitAt, Severity, type Issue } from '../shared/issues.ts';
 import { rungName, type Stream, type StreamPlaylist } from '../shared/streams.ts';
 import { TrackKind } from '../shared/tracks.ts';
 
@@ -11,6 +13,8 @@ export type Row = {
   speed?: number;
   mbps?: number; codec: string; res: string; fps?: number; kbps?: number; gop?: number; cache: string; cdn: string; protocol: string; server: string;
   audio: boolean; issue: string; file: string; host: string;
+  /** The CMCD session id the player sent, `yes` for CMCD without one, `hidden` when BitDog hid its headers. */
+  cmcd: string;
   request: StreamRequest; issues: Issue[];
 };
 
@@ -22,16 +26,16 @@ export function playlistsById(streams: Stream[]): Map<string, StreamPlaylist> {
   return new Map(streams.flatMap((s) => s.playlists).flatMap((p) => (p.document ? [[p.document.id, p] as const] : [])));
 }
 
-/** `extra` adds findings that need more than one request, such as the timing checks, to the request they point at. */
-export function toRows(requests: StreamRequest[], streams: Stream[], extra: Map<number, Issue[]> = new Map()): Row[] {
+/** `extra` adds findings that need more than one request, such as the timing checks, to the request they point at. `throttle` is the session's network limits. */
+export function toRows(requests: StreamRequest[], streams: Stream[], extra: Map<number, Issue[]> = new Map(), throttle?: ThrottleChange[]): Row[] {
   const playlists = playlistsById(streams);
   return requests.map((r) => {
     const playlist = r.documentId ? playlists.get(r.documentId) : undefined;
     // A row is built again only when its rung or its extra findings change.
-    const key = `${playlist ? rungName(playlist) : ''}|${playlist?.variant?.bandwidth}|${extra.get(r.no)?.map((i) => i.name).join() ?? ''}`;
+    const key = `${playlist ? rungName(playlist) : ''}|${playlist?.variant?.bandwidth}|${extra.get(r.no)?.map((i) => i.name).join() ?? ''}|${limitAt(throttle, r.at)}`;
     const cached = built.get(r);
     if (cached?.key === key) return cached.row;
-    const row = toRow(r, playlist, extra.get(r.no) ?? []);
+    const row = toRow(r, playlist, extra.get(r.no) ?? [], throttle);
     built.set(r, { key, row });
     return row;
   });
@@ -39,9 +43,9 @@ export function toRows(requests: StreamRequest[], streams: Stream[], extra: Map<
 
 const built = new WeakMap<StreamRequest, { key: string; row: Row }>();
 
-function toRow(r: StreamRequest, playlist: StreamPlaylist | undefined, extra: Issue[]): Row {
+function toRow(r: StreamRequest, playlist: StreamPlaylist | undefined, extra: Issue[], throttle: ThrottleChange[] | undefined): Row {
   const video = r.tracks?.find((t) => t.kind === TrackKind.Video);
-  const issues = [...findIssues(r, playlist?.variant), ...extra];
+  const issues = [...findIssues(r, playlist?.variant, throttle), ...extra];
   const { total, download } = r.timing;
   const url = new URL(r.url);
   return {
@@ -50,8 +54,13 @@ function toRow(r: StreamRequest, playlist: StreamPlaylist | undefined, extra: Is
     mbps: r.bytes && download ? (r.bytes * 8) / download / 1000 : undefined, codec: r.tracks?.map((t) => t.codec).join(', ') ?? '',
     res: video ? `${video.width}×${video.height}` : '', fps: video?.fps, kbps: r.tracks?.length ? r.tracks.reduce((sum, t) => sum + t.kbps, 0) : undefined, gop: gopOf(video),
     cache: r.cdn.cache === 'unknown' ? '' : r.cdn.cache, cdn: [r.cdn.name, r.cdn.location].filter(Boolean).join(' '), protocol: r.protocol ?? '', server: r.server ?? '',
-    audio: playlist?.rendition?.type === 'AUDIO', issue: issues.map((i) => i.name).join(', '), file: url.pathname.split('/').at(-1) || url.pathname, host: url.host, request: r, issues,
+    audio: playlist?.rendition?.type === 'AUDIO', issue: issues.map((i) => i.name).join(', '), file: url.pathname.split('/').at(-1) || url.pathname, host: url.host, request: r, issues, cmcd: cmcdOf(r),
   };
+}
+
+function cmcdOf(r: StreamRequest): string {
+  const { fields, unreadable } = readCmcd(r);
+  return fields.find((f) => f.key === 'sid')?.value ?? (fields.length ? 'yes' : unreadable.length ? 'hidden' : '');
 }
 
 /** Seconds between keyframes inside the segment, or the whole segment when it holds one. */

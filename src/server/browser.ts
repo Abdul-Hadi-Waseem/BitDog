@@ -1,8 +1,8 @@
 import { readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { getDomain } from 'tldts';
 import { join } from 'node:path';
-import { chromium, type BrowserContext, type Frame, type Response } from 'playwright-core';
-import { FetchedBy } from '../shared/constants.ts';
+import { chromium, type BrowserContext, type CDPSession, type Frame, type Page, type Response } from 'playwright-core';
+import { FetchedBy, type Throttle } from '../shared/constants.ts';
 import { Limits, PROFILE_FOLDER, SESSION_COOKIES_FILE, Timing } from './config.ts';
 import { HLS_JS_MARKER, HLS_JS_NAME, looksLikeManifest, mayBeManifest, readPageFacts, watchMedia, type VideoFacts } from './detect.ts';
 import { playerFetcher } from './fetch.ts';
@@ -20,16 +20,20 @@ const HARMLESS_NAVIGATION = /ERR_ABORTED|Download is starting|interrupted by ano
 const NATIVE_PLAYER = { name: "Chrome's built-in player", evidence: 'the video element loads the playlist itself' };
 
 export type BrowserOptions = { dataDir: string; headless?: boolean; packets?: boolean };
+/** `throttle` limits the network of every page and out-of-process frame; null lifts the limit. */
+export type PageCapture = { stop: () => Promise<void>; throttle: (limit: Throttle | null) => Promise<void> };
+/** Bytes per second in a megabit per second. */
+const BYTES_PER_MBIT = 125_000;
 
 /** Opens the page in the user's Chrome and records until `stop` is called or the window is closed. */
-export async function capturePage(recorder: Recorder, url: string, { dataDir, headless = false, packets }: BrowserOptions): Promise<() => Promise<void>> {
+export async function capturePage(recorder: Recorder, url: string, { dataDir, headless = false, packets }: BrowserOptions): Promise<PageCapture> {
   const browser = browserToUse();
   if (!browser) throw new Error(NO_BROWSER);
   const context = await chromium.launchPersistentContext(join(dataDir, PROFILE_FOLDER), {
     ...browser, headless, viewport: null, args: ['--autoplay-policy=no-user-gesture-required'],
   });
   try {
-    return await watchContext(context, recorder, url, dataDir, packets);
+    return { stop: await watchContext(context, recorder, url, dataDir, packets), throttle: networkThrottle(context) };
   } catch (err) {
     // Chrome would keep the profile locked, and the next start would fail.
     await context.close().catch(() => {});
@@ -81,6 +85,38 @@ async function watchContext(context: BrowserContext, recorder: Recorder, url: st
     void stop();
   });
   return stop;
+}
+
+/**
+ * Chrome's own network emulation, set through a CDP session per target: each page, each frame in a process of its
+ * own, and pages and frames that open later. Service workers are separate targets Playwright gives no session for.
+ * Dedicated workers are not covered either: their requests go through their own target.
+ */
+export function networkThrottle(context: BrowserContext): PageCapture['throttle'] {
+  let current: Throttle | null = null;
+  const sessions = new WeakMap<Page | Frame, Promise<CDPSession>>();
+  const apply = async (target: Page | Frame) => {
+    let session = sessions.get(target);
+    if (!session) sessions.set(target, (session = context.newCDPSession(target)));
+    const throughput = current ? current.mbps * BYTES_PER_MBIT : -1;
+    await (await session).send('Network.emulateNetworkConditions', { offline: false, latency: current?.latencyMs ?? 0, downloadThroughput: throughput, uploadThroughput: throughput });
+  };
+  // A frame that shares its page's process has no session of its own, and a closed target none at all.
+  // A frame that navigated to another site has a new process, so its cached session is gone: `retry` opens a fresh one.
+  const tryApply = (target: Page | Frame, retry = false): Promise<unknown> => apply(target).catch(() => {
+    sessions.delete(target);
+    return retry ? tryApply(target) : undefined;
+  });
+  const watch = (page: Page) => {
+    if (current) void tryApply(page);
+    page.on('framenavigated', (frame) => { if (current && frame !== page.mainFrame()) void tryApply(frame, true); });
+  };
+  context.pages().forEach(watch);
+  context.on('page', watch);
+  return async (limit) => {
+    current = limit;
+    await Promise.all(context.pages().flatMap((page) => [page, ...page.frames().slice(1)]).map((target) => tryApply(target)));
+  };
 }
 
 /** True when the response was a manifest or playlist. */
