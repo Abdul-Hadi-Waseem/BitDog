@@ -17,7 +17,8 @@ export async function compareRoutes(app: FastifyInstance, deps: { dataDir: strin
   });
   // One request of either saved session, without its body, for the evidence a difference points at.
   app.get<{ Params: { id: string; no: string } }>(`${COMPARE_API}/:id/requests/:no`, async (request, reply) => {
-    const found = loadSaved(deps.dataDir, request.params.id)?.capture.requests[Number(request.params.no) - 1];
+    const saved = loadSaved(deps.dataDir, request.params.id);
+    const found = saved?.request(Number(request.params.no));
     return found ? lightRequest(found) : reply.code(404).send({ message: 'No such request' });
   });
 }

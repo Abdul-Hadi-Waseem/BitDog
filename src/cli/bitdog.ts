@@ -1,9 +1,10 @@
 #!/usr/bin/env node
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
+import { BundleError, exportBundle, importBundle } from '../server/bundle.ts';
 import { CaptureEngine, normaliseUrl } from '../server/capture.ts';
 import { DATA_DIR } from '../server/config.ts';
 import { isManifestPath } from '../server/detect.ts';
@@ -144,22 +145,45 @@ function report(args: string[]) {
   return { text: renderReport(saved.session, saved.capture), exitCode: ExitCode.Clean };
 }
 
+/** Without -o the file goes to stdout, for `> file.bitdog`. */
+function bundle(args: string[], values: { 'include-packets'?: boolean; 'hide-ips'?: boolean; output?: string }) {
+  if (!args[0]) throw new CannotRun(USAGE);
+  const { manifest, file } = exportBundle(DATA_DIR, args[0], { includePackets: Boolean(values['include-packets']), hideIps: Boolean(values['hide-ips']) });
+  if (!values.output) return { bytes: file, exitCode: ExitCode.Clean };
+  writeFileSync(values.output, file, { mode: 0o600 });
+  const { requests, documents, packetFiles } = manifest.contents;
+  const text = `Wrote ${values.output}: ${requests} requests, ${documents} playlists, ${packetFiles} packet files.\nRedacted: ${manifest.redactions.join('; ')}.`;
+  return { json: { schema: CLI_SCHEMA, command: Command.Bundle, file: values.output, ...manifest, exitCode: ExitCode.Clean }, text, exitCode: ExitCode.Clean };
+}
+
+function importFile(args: string[]) {
+  if (!args[0]) throw new CannotRun(USAGE);
+  const id = importBundle(DATA_DIR, readFileSync(args[0]), args[0]);
+  return { json: { schema: CLI_SCHEMA, command: Command.Import, id, exitCode: ExitCode.Clean }, text: id, exitCode: ExitCode.Clean };
+}
+
 /** Runs one command; returns the exit code. Output goes to stdout, problems to stderr. */
 async function main(argv: string[]): Promise<ExitCode> {
   let json = false;
   try {
     const { values, positionals } = parseArgs({
       args: argv, allowPositionals: true,
-      options: { duration: { type: 'string' }, header: { type: 'string', multiple: true }, json: { type: 'boolean' }, 'fail-on': { type: 'string' }, save: { type: 'boolean' }, packets: { type: 'boolean' } },
+      options: { duration: { type: 'string' }, header: { type: 'string', multiple: true }, json: { type: 'boolean' }, 'fail-on': { type: 'string' }, save: { type: 'boolean' }, packets: { type: 'boolean' },
+        'include-packets': { type: 'boolean' }, 'hide-ips': { type: 'boolean' }, output: { type: 'string', short: 'o' } },
     });
     json = Boolean(values.json);
     const [command, ...args] = positionals;
-    const result = command === Command.Check ? await check(args, values) : command === Command.Diff ? diff(args) : command === Command.Report ? report(args) : null;
+    const result = command === Command.Check ? await check(args, values) : command === Command.Diff ? diff(args) : command === Command.Report ? report(args)
+      : command === Command.Bundle ? bundle(args, values) : command === Command.Import ? importFile(args) : null;
     if (!result) throw new CannotRun(USAGE);
+    if ('bytes' in result) {
+      process.stdout.write(result.bytes);
+      return result.exitCode;
+    }
     process.stdout.write(`${json && 'json' in result ? JSON.stringify(result.json, null, 2) : result.text}\n`);
     return result.exitCode;
   } catch (err) {
-    const message = err instanceof CannotRun || (err as { code?: string }).code?.startsWith('ERR_PARSE_ARGS') ? (err as Error).message : String((err as Error).stack ?? err);
+    const message = err instanceof CannotRun || err instanceof BundleError || (err as { code?: string }).code?.startsWith('ERR_PARSE_ARGS') ? (err as Error).message : String((err as Error).stack ?? err);
     if (json) process.stdout.write(`${JSON.stringify({ schema: CLI_SCHEMA, error: message, exitCode: ExitCode.CouldNotRun }, null, 2)}\n`);
     process.stderr.write(`${message}\n`);
     return ExitCode.CouldNotRun;

@@ -163,3 +163,89 @@ test('applies the stored theme before the app runs, and survives a damaged colum
   await page.evaluate(() => { localStorage.removeItem('bitdog.theme'); localStorage.removeItem('bitdog.requests.hidden'); });
   assert.deepEqual(errors, []);
 });
+
+test('groups the sidebar under headings, with ⌘ keys in the order shown', async () => {
+  await page.getByRole('tablist', { name: 'Sections' }).waitFor();
+  const sidebar = page.getByRole('tablist', { name: 'Sections' }).locator('..');
+  for (const heading of ['Capture', 'Analyze', 'Investigate']) await sidebar.getByText(heading, { exact: true }).waitFor();
+  for (const [key, name] of [['7', 'Ladder'], ['8', 'Timing'], ['0', 'Failures'], ['1', 'Monitor']] as const) {
+    await page.keyboard.press(`ControlOrMeta+${key}`);
+    await page.getByRole('tab', { name: new RegExp(`^${name}`), selected: true }).waitFor();
+  }
+  assert.deepEqual(errors, []);
+});
+
+test('compares each rung with what the manifest declares', async () => {
+  await openStream('/live');
+  await page.getByRole('tab', { name: 'Monitor', selected: true }).waitFor();
+  await page.getByRole('tab', { name: 'Ladder' }).click();
+  const comparison = page.getByRole('region', { name: 'Declared against measured' });
+  await comparison.getByText(/as declared|differ from the manifest/).first().waitFor();
+  await comparison.getByRole('button', { name: /^360p: / }).click();
+  await page.locator('.ag-row-selected', { hasText: '360p' }).waitFor();
+  assert.deepEqual(errors, []);
+});
+
+test('draws timing on one time axis, and a finding opens its request', async () => {
+  await openStream('/timing');
+  await page.getByRole('tab', { name: 'Monitor', selected: true }).waitFor();
+  await page.getByRole('tab', { name: /^Timing/ }).click();
+  await page.getByRole('figure', { name: /^Timeline/ }).locator('canvas').waitFor();
+  await page.getByText(/^⚠ Cut last audio frame/).waitFor();
+  await page.getByRole('gridcell', { name: 'Cut last audio frame' }).click();
+  await page.getByRole('tab', { name: /^Requests/, selected: true }).waitFor();
+  await page.locator('.ag-row-selected').waitFor();
+  assert.deepEqual(errors, []);
+});
+
+test('clicking a segment box on the timeline opens that request', async () => {
+  await page.getByRole('tab', { name: /^Timing/ }).click();
+  const figure = page.getByRole('figure', { name: /^Timeline/ });
+  const lanes = (await figure.getAttribute('aria-label'))!.split(', ').length;
+  const area = (await figure.locator('.u-over').boundingBox())!;
+  // Along the middle of the top rung's lane until the pointer is over a box, which names its request.
+  const y = area.y + area.height / lanes / 2;
+  const hint = page.getByText(/^#\d+ .* · click to open the request$/);
+  let x = area.x;
+  for (; x < area.x + area.width; x += 2) {
+    await page.mouse.move(x, y);
+    if (await hint.isVisible()) break;
+  }
+  const no = /^#(\d+)/.exec((await hint.textContent())!)![1]!;
+  await page.mouse.click(x, y);
+  await page.getByRole('tab', { name: /^Requests/, selected: true }).waitFor();
+  assert.equal(await page.locator('.ag-row-selected [col-id="no"]').first().textContent(), no);
+  assert.deepEqual(errors, []);
+});
+
+test('shows failures as alerts, human-readable first', async () => {
+  await openStream('/broken');
+  await page.getByRole('tab', { name: 'Monitor', selected: true }).waitFor();
+  await page.getByRole('tab', { name: /^Failures/ }).click();
+  const alert = page.getByRole('article', { name: 'A segment was not found' });
+  await alert.getByText('What viewers experience').waitFor();
+  await alert.getByText('Technical detail', { exact: true }).click();
+  await alert.getByText(/seg_0_1\.m4s/).first().waitFor();
+  // The decoder failure is one alert: the video element's and Chrome's own reports of it sit in its detail.
+  const decode = page.getByRole('article', { name: /^The browser's decoder failed/ });
+  await decode.waitFor();
+  assert.equal(await page.getByRole('article', { name: /Chrome’s media engine|could not decode/ }).count(), 0);
+  await decode.getByText('Technical detail', { exact: true }).click();
+  await decode.getByText('Chrome media log').first().waitFor();
+  await decode.getByText('Video element').first().waitFor();
+  assert.deepEqual(errors, []);
+});
+
+test('exports an evidence bundle and monitors with alerts, from the header', async () => {
+  await page.getByRole('button', { name: 'Evidence bundle' }).click();
+  await page.getByRole('dialog', { name: 'Evidence bundle' }).getByText(/requests, \d+ player samples/).waitFor();
+  await page.keyboard.press('Escape');
+  await openStream('/live');
+  await page.getByRole('tab', { name: 'Monitor', selected: true }).waitFor();
+  await page.getByRole('button', { name: 'Monitor', exact: true }).click();
+  await page.getByRole('tab', { name: /^Alerts/ }).click();
+  await page.getByText('Checked every few seconds', { exact: false }).waitFor();
+  await page.getByRole('button', { name: 'Monitor', exact: true }).click();
+  await page.getByText('No alerts.').waitFor();
+  assert.deepEqual(errors, []);
+});

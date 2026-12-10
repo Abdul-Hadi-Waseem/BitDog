@@ -2,6 +2,7 @@ import { useEffect, useState, type ReactNode } from 'react';
 import { Button } from 'react-aria-components';
 import type { SavedSession, Session } from '../shared/session.ts';
 import { Logo } from './Brand.tsx';
+import { ImportBundle } from './BundleDialog.tsx';
 import { OpenStream, BUTTON } from './OpenStream.tsx';
 import { SetupList, useSetup } from './Setup.tsx';
 import { InterfacePicker } from './views/Connections.tsx';
@@ -40,7 +41,7 @@ export function Home({ live, onResume, dark, theme }: { live: Session | null; on
         )}
         <div className="mt-8 grid grid-cols-[1fr_22rem] gap-8">
           <section>
-            <h2 className="mb-2 font-semibold">Recent sessions</h2>
+            <div className="mb-2 flex items-center justify-between"><h2 className="font-semibold">Recent sessions</h2><ImportBundle onImported={() => void listSaved().then(setSaved)} /></div>
             {saved.length ? (
               <ul className="divide-y divide-line rounded-lg border border-line">
                 {saved.slice(0, 30).map((s) => (
@@ -48,7 +49,7 @@ export function Home({ live, onResume, dark, theme }: { live: Session | null; on
                     <Button onPress={() => void openSaved(s.id).then(onResume)} className="grid w-full grid-cols-[0.6rem_9.5rem_1fr_auto] items-center gap-3 px-3 py-2 text-left hover:bg-bar">
                       <span className={`size-2 rounded-full ${s.status === 'failed' || s.incidents ? 'bg-error' : 'bg-accent'}`} />
                       <span className="text-muted">{when(s.startedAt)}</span>
-                      <span className="truncate">{s.url}</span>
+                      <span className="truncate">{s.url}{s.imported && <span className="text-muted"> · imported from {s.imported.file} · redacted</span>}</span>
                       <span className="text-muted">{length(s)} · {s.incidents ? <span className="text-error">{s.incidents} failures</span> : `${s.documents} playlists`}</span>
                     </Button>
                   </li>

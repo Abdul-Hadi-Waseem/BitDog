@@ -1,4 +1,4 @@
-import type { PlayerSample, ServerStats, StreamRequest } from './capture.ts';
+import { byNo, type PlayerSample, type ServerStats, type StreamRequest } from './capture.ts';
 import { AV_LABEL, avOffsets, edgeSwitches, SwitchKind } from './changes.ts';
 import { CacheResult, IncidentSource, RequestRole } from './constants.ts';
 import { describeFault, type InjectedFault } from './faults.ts';
@@ -209,7 +209,7 @@ function refused(c: Ctx): DiagnosisIncident[] {
 function playlistStalled(c: Ctx): DiagnosisIncident[] {
   const found = c.session.timing.findings.filter((f) => f.check === TimingCheck.Stalled);
   if (!found.length) return [];
-  const loads = found.flatMap((f) => c.requests[(f.requestNo ?? 0) - 1] ?? []);
+  const loads = found.flatMap((f) => byNo(c.requests, f.requestNo ?? 0) ?? []);
   const cached = loads.find((r) => r.cdn.cache === CacheResult.Hit || Number(r.responseHeaders.age) > 0);
   const rungs = new Set(found.map((f) => f.rung));
   const all = new Set([...c.playlists.values()].filter((p) => p.document?.playerLoads).map(rungName));
@@ -544,11 +544,11 @@ function stalls(c: Ctx): DiagnosisIncident[] {
   const faults = c.session.faults?.injected ?? [];
   const seen = qoe.stalls.map((stall) => {
     const causes = stallCauses(stall, c.requests);
-    const cause = causes[0] ? c.requests[causes[0].no - 1] : undefined;
+    const cause = causes[0] ? byNo(c.requests, causes[0].no) : undefined;
     const buffer = sampleAt(stall.start)?.buffer;
     // Injected only when the fault is behind this stall: a changed request among its causes, a fault on a cause's role
     // and rung, or a stalled playlist of the rung that was playing (a playlist is never a cause itself).
-    const causing = causes.map((x) => c.requests[x.no - 1]!);
+    const causing = causes.map((x) => byNo(c.requests, x.no)!);
     const playing = sorted.findLast((r) => !r.fetchedBy && r.role === RequestRole.Segment && r.at <= stall.start);
     const fault = faults.find((f) => causing.some((r) => r.injected === f.ruleId && isFaulted(r, f)))
       ?? faults.findLast((f) => f.at <= stall.end && f.at >= stall.start - LOOK_BACK_MS
@@ -559,7 +559,7 @@ function stalls(c: Ctx): DiagnosisIncident[] {
   return [...Map.groupBy(seen, (x) => x.kind)].map(([kind, list]) => {
     const first = list[0]!;
     const what = `${plural(list.length, 'rebuffer')}, ${s(list.reduce((sum, x) => sum + x.stall.end - x.stall.start, 0))} in all`;
-    const supporting = list.slice(-MAX_EVIDENCE).flatMap((x) => [fromStall(x.stall), ...x.causes.slice(0, 2).map((cause) => fromRequest(c, c.requests[cause.no - 1]!, cause.reason))]);
+    const supporting = list.slice(-MAX_EVIDENCE).flatMap((x) => [fromStall(x.stall), ...x.causes.slice(0, 2).map((cause) => fromRequest(c, byNo(c.requests, cause.no)!, cause.reason))]);
     const symptom = 'The picture stops and the spinner shows.';
     const base = { severity: Severity.Error, symptom };
     switch (kind) {
@@ -711,7 +711,7 @@ function edgeSwitch(c: Ctx): DiagnosisIncident[] {
     headline: `${first.stall ? `The rebuffer at ${s(first.stall.start)} coincided with ${moved(first)}` : `${moved(first)[0]!.toUpperCase()}${moved(first).slice(1)}`}${misses(first)} on this route${found.length > 1 ? ` (${found.length} such moves)` : ''}`,
     symptom: 'A new edge starts with a cold cache: segments wait for the origin and the buffer can run out.',
     supporting: found.slice(0, MAX_EVIDENCE).flatMap((x) => [
-      fromRequest(c, c.requests[x.no - 1]!, `answered by ${x.kind} ${x.to}; request #${x.previousNo} was answered by ${x.from}${misses(x)}`),
+      fromRequest(c, byNo(c.requests, x.no)!, `answered by ${x.kind} ${x.to}; request #${x.previousNo} was answered by ${x.from}${misses(x)}`),
       ...(x.stall ? [fromStall(x.stall)] : []),
     ]),
     clearing: [], alternatives: [{ layer: Layer.Network, text: 'This machine\'s route changed (a new DNS answer, VPN or network) and the edge followed.' }],

@@ -11,6 +11,9 @@ import { Follower } from './follower.ts';
 import { faultInjector, type FaultInjector } from './faults.ts';
 import { watchFailures } from './failures.ts';
 import { watchRequests } from './requests.ts';
+import { addStill, Still } from './stills.ts';
+import { PlayerEventKind } from '../shared/playback.ts';
+import { StillReason } from '../shared/stills.ts';
 import { browserToUse } from './setup.ts';
 
 export const NO_BROWSER = 'BitDog needs a browser to open pages. Open Setup to install Google Chrome or download a test browser.';
@@ -190,23 +193,31 @@ async function onResponse(context: BrowserContext, recorder: Recorder, follower:
 }
 
 /** Per frame: a number for its videos' events, and the newest event already recorded. */
-const frameEvents = new WeakMap<Frame, { key: number; seq: number }>();
+/** `height`: the picture height its videos last reported, to tell a quality switch from the picture appearing. */
+const frameEvents = new WeakMap<Frame, { key: number; seq: number; height: number }>();
 let frames = 0;
 
 async function readFacts(context: BrowserContext, recorder: Recorder): Promise<void> {
-  const playing: VideoFacts[] = [];
+  const playing: { facts: VideoFacts; frame: Frame }[] = [];
+  let reason: StillReason | undefined;
   await Promise.all(context.pages().flatMap((page) => page.frames()).map(async (frame) => {
-    const seen = frameEvents.get(frame) ?? { key: ++frames, seq: 0 };
+    const seen = frameEvents.get(frame) ?? { key: ++frames, seq: 0, height: 0 };
     frameEvents.set(frame, seen);
     const facts = await evaluate(frame, seen.seq);
     if (!facts) return;
-    if (facts.playing) playing.push(facts.playing);
+    if (facts.playing) playing.push({ facts: facts.playing, frame });
     // Reads can overlap when a page is slow, so each event is taken once, by its number.
     const events = facts.events.filter((e) => e.seq > seen.seq);
     seen.seq = Math.max(seen.seq, ...events.map((e) => e.seq));
     // Media Source Extensions events share the list; they belong to no single video element.
     const [mse, media] = [events.filter((e) => e.video === 0), events.filter((e) => e.video !== 0)];
     recorder.addPlayerEvents(media.map((e) => ({ ...e, video: `${seen.key}.${e.video}` })));
+    for (const e of media) {
+      if (e.kind === PlayerEventKind.Waiting) reason ??= StillReason.Waiting;
+      if (e.kind !== PlayerEventKind.Resize || !e.height) continue;
+      if (seen.height && e.height !== seen.height) reason ??= StillReason.Switch;
+      seen.height = e.height;
+    }
     recorder.addMseEvents(mse);
     recorder.addEmeEvents(mse);
     facts.players.forEach((player) => recorder.addPlayer(player));
@@ -216,8 +227,49 @@ async function readFacts(context: BrowserContext, recorder: Recorder): Promise<v
     // The page can write to this list too, so only what the watcher could have written is taken.
     facts.failures.filter((f) => (f.source === 'video' || f.source === 'drm') && typeof f.message === 'string').forEach((f) => recorder.addIncident({ source: f.source, message: f.message.slice(0, Limits.messageChars) }));
   }));
-  const main = playing.toSorted((a, b) => Number(a.paused) - Number(b.paused) || b.width - a.width)[0];
-  if (main) recorder.addSample(main);
+  const main = playing.toSorted((a, b) => Number(a.facts.paused) - Number(b.facts.paused) || b.facts.width - a.facts.width)[0];
+  if (!main) return;
+  recorder.addSample(main.facts);
+  // Chrome may stop drawing a hidden page's video, so a still then would show an old picture.
+  if (!main.facts.hidden) await takeStill(main.frame, recorder, main.facts.height, reason);
+}
+
+const stillSessions = new WeakMap<Page, Promise<CDPSession>>();
+let stilling = false;
+
+/**
+ * A still of the main video as Chrome draws it on the page, through Chrome's own screenshot, which scales it down
+ * to about 320 px. Protected (DRM) video comes out black. One at a time; a slow one is skipped, not queued.
+ */
+async function takeStill(frame: Frame, recorder: Recorder, height: number, reason?: StillReason): Promise<void> {
+  if (stilling) return;
+  stilling = true;
+  const page = frame.page();
+  // Cleared only when the capture itself ends, not when the wait below gives up, so two never overlap.
+  const take = async () => {
+    try {
+      const video = await frame.evaluateHandle(mainVideo);
+      const box = await video.asElement()?.boundingBox();
+      await video.dispose();
+      if (!box || box.width < 1 || box.height < 1) return;
+      // Chrome's clip is in page coordinates, and its scale gives the image's width in pixels whatever the display.
+      const [x, y] = await page.evaluate(() => [scrollX, scrollY]);
+      // Awaited at once below: a page that closes meanwhile must not leave a rejected session nobody is waiting on.
+      let session = stillSessions.get(page);
+      if (!session) stillSessions.set(page, (session = page.context().newCDPSession(page)));
+      const scale = Math.min(1, Still.widthPx / box.width);
+      const { data } = await (await session).send('Page.captureScreenshot', { format: 'jpeg', quality: Still.quality, clip: { x: box.x + x!, y: box.y + y!, width: box.width, height: box.height, scale } });
+      addStill(recorder, Buffer.from(data, 'base64'), height, reason);
+    } finally {
+      stilling = false;
+    }
+  };
+  await Promise.race([take(), new Promise((resolve) => setTimeout(resolve, Timing.evaluateMs))]).catch(() => {});
+}
+
+/** The same video `readPageFacts` reads: the largest with media. Runs inside the page. */
+function mainVideo(): HTMLVideoElement | undefined {
+  return [...document.querySelectorAll('video')].filter((v) => v.readyState > 0).toSorted((a, b) => b.clientWidth * b.clientHeight - a.clientWidth * a.clientHeight)[0];
 }
 
 /** Null when the frame is gone or too busy to answer. */

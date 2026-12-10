@@ -44,17 +44,38 @@ function playlistOf(request: StreamRequest): MediaPlaylist {
   if (!media) parsed.set(request, (media = parseMedia(request.text!, request.url)));
   return media;
 }
-/** Requests whose text was the same as an earlier one's carry no text of their own; the earlier one stands in. */
-function withTexts(requests: StreamRequest[]): StreamRequest[] {
+/** Texts kept per playlist after their request leaves the window, by the list they came from: a recorder's list lives as long as it does, so the texts do too. */
+const TEXTS_KEPT = 4;
+const olderTexts = new WeakMap<readonly StreamRequest[], Map<string, StreamRequest[]>>();
+
+/**
+ * Requests whose text was the same as an earlier one's carry no text of their own; the earlier one stands in, also when
+ * it has left the window. One whose text is gone is left out rather than kept without a role or text.
+ */
+function withTexts(all: StreamRequest[]): StreamRequest[] {
+  const requests = all.filter((r) => r.role === RequestRole.Playlist && r.status === 200);
   const byNo = new Map(requests.map((r) => [r.no, r]));
-  return requests.flatMap((r) => (r.text !== undefined ? [r] : r.sameTextAs ? [{ ...byNo.get(r.sameTextAs)!, at: r.at, no: r.no, injected: r.injected }] : []));
+  const kept = olderTexts.get(all) ?? new Map<string, StreamRequest[]>();
+  olderTexts.set(all, kept);
+  const out = requests.flatMap((r) => {
+    if (r.text !== undefined) return [r];
+    const source = r.sameTextAs ? byNo.get(r.sameTextAs) ?? kept.get(r.documentId ?? '')?.find((k) => k.no === r.sameTextAs) : undefined;
+    return source ? [{ ...source, at: r.at, no: r.no, injected: r.injected }] : [];
+  });
+  for (const r of requests) {
+    if (r.text === undefined || !r.documentId) continue;
+    const own = kept.get(r.documentId) ?? [];
+    if (!own.includes(r)) kept.set(r.documentId, [...own, r].slice(-TEXTS_KEPT));
+  }
+  return out;
 }
 
 export function timingFindings(input: TimingInput): { findings: Finding[]; behindLive: LivePoint[] } {
   // Requests BitDog's own fault injection changed say nothing about the stream; playlistChecks restarts its comparison at them.
   const clean = { ...input, requests: input.requests.filter((r) => !r.injected) };
-  const behindLive = liveDistance(clean);
-  const findings = [...segmentChecks(clean), ...playlistChecks(input), ...alignment(clean), ...farBehind(behindLive, clean)];
+  const loads = withTexts(input.requests);
+  const behindLive = liveDistance(clean, loads.filter((r) => !r.injected));
+  const findings = [...segmentChecks(clean), ...playlistChecks(input, loads), ...alignment(clean), ...farBehind(behindLive, clean)];
   return { findings: findings.map((f) => (NETWORK_BOUND.has(f.check) && f.severity !== Severity.Info ? underLimit(f, limitAt(input.throttle, f.at)) : f)), behindLive };
 }
 
@@ -114,10 +135,10 @@ function gapReason(input: TimingInput, before: { at: number }, load: StreamReque
 }
 
 /** Successive loads of the same live playlist, the player's and BitDog's apart: each reloads on its own schedule. */
-function playlistChecks(input: TimingInput): Finding[] {
-  const { requests, rungOf } = input;
+function playlistChecks(input: TimingInput, playlistLoads: StreamRequest[]): Finding[] {
+  const { rungOf } = input;
   const findings: Finding[] = [];
-  const loads = Map.groupBy(withTexts(requests.filter((r) => r.role === RequestRole.Playlist && r.status === 200)), (r) => `${r.documentId} ${r.fetchedBy ?? ''}`);
+  const loads = Map.groupBy(playlistLoads, (r) => `${r.documentId} ${r.fetchedBy ?? ''}`);
   for (const list of loads.values()) {
     const rung = rungOf(list[0]!.documentId);
     let last: { seq: number; at: number; reported: boolean } | undefined;
@@ -151,8 +172,8 @@ function playlistChecks(input: TimingInput): Finding[] {
 }
 
 /** Each live playlist load: the clock time at the end of its newest segment, against the clock when it was asked for. */
-function liveDistance({ requests, rungOf, startedAt }: TimingInput): LivePoint[] {
-  return withTexts(requests.filter((r) => r.role === RequestRole.Playlist && r.status === 200)).flatMap((load) => {
+function liveDistance({ rungOf, startedAt }: TimingInput, loads: StreamRequest[]): LivePoint[] {
+  return loads.flatMap((load) => {
     const media = playlistOf(load);
     const pdt = media.segments.findLast((x) => x.programDateTime)?.programDateTime;
     if (media.endList || !pdt) return [];

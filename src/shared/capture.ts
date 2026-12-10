@@ -151,3 +151,12 @@ export type Connection = {
 export type CaptureInterface = { name: string; description?: string };
 
 export type CaptureBatch ={ sessionId: string; requests: StreamRequest[]; samples: PlayerSample[] };
+
+/**
+ * The request (or row) numbered `no`, in a list of consecutive numbers such as the rolling window of a long run.
+ * Undefined when `no` is outside the list.
+ */
+export function byNo<T extends { no: number }>(list: readonly T[], no: number): T | undefined {
+  const found = list[no - (list[0]?.no ?? 1)];
+  return found?.no === no ? found : undefined;
+}

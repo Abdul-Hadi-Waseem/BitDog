@@ -2,10 +2,11 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import uPlot from 'uplot';
 import UplotReact from 'uplot-react';
 import 'uplot/dist/uPlot.min.css';
-import type { PlayerSample } from '../../shared/capture.ts';
-import { RequestRole } from '../../shared/constants.ts';
+import { byNo, type PlayerSample } from '../../shared/capture.ts';
+import { RequestRole, SessionStatus } from '../../shared/constants.ts';
 import { sessionQoe, stallCauses, type Qoe } from '../../shared/playback.ts';
 import type { Session } from '../../shared/session.ts';
+import { LATEST_STILL, PROTECTED_STILL, STILL_AT_HEADER, STILLS_PATH, StillReason } from '../../shared/stills.ts';
 import { ms } from '../format.ts';
 import type { Row } from '../rows.ts';
 import { Selected } from './Requests.tsx';
@@ -25,7 +26,7 @@ export function Player({ samples, rows, session }: { samples: PlayerSample[]; ro
   // The player's first manifest request: with autoplay, the play instruction only comes once data is ready.
   const manifestAt = rows.find((r) => !r.request.fetchedBy && r.type === RequestRole.Manifest)?.request.at;
   const [openNo, setOpenNo] = useState<number | null>(null);
-  const open = openNo === null ? undefined : rows[openNo - 1];
+  const open = openNo === null ? undefined : byNo(rows, openNo);
   const charts = useMemo((): Series[] => {
     const at = samples.map((s) => s.at / 1000);
     // By playlist, not by what was decoded: encrypted segments still have timing.
@@ -50,6 +51,7 @@ export function Player({ samples, rows, session }: { samples: PlayerSample[]; ro
     <div className="h-full overflow-auto px-3 py-2">
       <div ref={box}>
         {samples.length === 0 && <p className="text-muted">No video has played yet. A manifest address has no player; open the page that plays it to see startup, stalls and switches.</p>}
+        {samples.length > 0 && <Stills session={session} qoe={qoe} rows={rows} hidden={Boolean(samples.at(-1)!.hidden)} onOpen={setOpenNo} />}
         {session.playback?.length ? <Experience qoe={qoe} manifestAt={manifestAt} /> : null}
         {qoe.stalls.length > 0 && <Stalls qoe={qoe} rows={rows} openNo={openNo} onOpen={setOpenNo} />}
         {open && <div className="mb-3 h-80 border border-line"><Selected key={open.no} row={open} /></div>}
@@ -125,7 +127,7 @@ function Stalls({ qoe, rows, openNo, onOpen }: { qoe: Qoe; rows: Row[]; openNo: 
                 <td className="px-2 py-1">
                   {found.length ? found.map((c) => (
                     <button key={c.no} type="button" onClick={() => onOpen(c.no)} className={`block text-left hover:underline ${openNo === c.no ? 'text-accent' : ''}`}>
-                      #{c.no} {rows[c.no - 1]?.rung} {c.reason}
+                      #{c.no} {byNo(rows, c.no)?.rung} {c.reason}
                     </button>
                   )) : <span className="text-muted">{stall.ongoing ? 'Nothing found yet: a request still in flight is listed once it ends.' : 'No request was late or failing. Look at Failures for decode or DRM errors, and at dropped frames below.'}</span>}
                 </td>
@@ -134,6 +136,66 @@ function Stalls({ qoe, rows, openNo, onOpen }: { qoe: Qoe; rows: Row[]; openNo: 
           })}
         </tbody>
       </table>
+    </section>
+  );
+}
+
+/** Reads the newest still as a data address: the dashboard's content policy allows images from itself and data: only. */
+const asDataUrl = (blob: Blob) => new Promise<string>((resolve) => {
+  const reader = new FileReader();
+  reader.onload = () => resolve(String(reader.result));
+  reader.readAsDataURL(blob);
+});
+const clock = (session: Session, at: number) => new Date(Date.parse(session.startedAt) + at).toLocaleTimeString();
+
+/**
+ * The page's own video as Chrome drew it: the newest still, once a second while capturing, and the stills kept at
+ * stall starts and quality switches. Stills only, never the stream; none while the window is hidden.
+ */
+function Stills({ session, qoe, rows, hidden, onOpen }: { session: Session; qoe: Qoe; rows: Row[]; hidden: boolean; onOpen: (no: number) => void }) {
+  const [latest, setLatest] = useState<{ src: string; at: number } | null>(null);
+  const live = session.status === SessionStatus.Recording && !hidden;
+  useEffect(() => {
+    if (!live) return;
+    const timer = setInterval(() => {
+      void fetch(`${STILLS_PATH}/${LATEST_STILL}`).then(async (response) => {
+        if (response.ok) setLatest({ at: Number(response.headers.get(STILL_AT_HEADER)), src: await asDataUrl(await response.blob()) });
+      }).catch(() => {});
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [live]);
+  const requests = useMemo(() => rows.map((r) => r.request), [rows]);
+  const kept = session.stills ?? [];
+  const shown = live ? latest : null;
+  if (!shown && !kept.length) return null;
+  // A kept still opens the likeliest cause of the stall it shows.
+  const stallAt = (at: number) => qoe.stalls.find((st) => Math.abs(st.start - at) < 2000);
+  return (
+    <section className="mb-3 flex items-start gap-3">
+      {shown && (
+        <figure className="shrink-0">
+          <img src={shown.src} alt="Still of the page's video" className="w-80 border border-line" />
+          <figcaption className="text-muted">Still frame from the page's own video · {clock(session, shown.at)} · not the stream{session.drmKeysAttached ? ` · ${PROTECTED_STILL}` : ''}</figcaption>
+        </figure>
+      )}
+      {kept.length > 0 && (
+        <div className="min-w-0">
+          <h2 className="font-semibold">At stalls and switches<span className="ml-2 font-normal text-muted">{kept.length} kept</span></h2>
+          <div className="flex flex-wrap gap-1">
+            {kept.map((still) => {
+              const stall = still.reason === StillReason.Waiting ? stallAt(still.at) : undefined;
+              const cause = stall && stallCauses(stall, requests)[0];
+              const label = still.reason === StillReason.Switch ? `switch to ${still.height}p` : stall ? `stall, ${((stall.end - stall.start) / 1000).toFixed(1)} s` : 'waiting';
+              return (
+                <button key={still.file} type="button" disabled={!cause} onClick={() => cause && onOpen(cause.no)} title={cause ? `Open #${cause.no}: ${cause.reason}` : label} className="text-left text-muted enabled:hover:text-accent">
+                  <img src={`${STILLS_PATH}/${still.file}`} alt={label} className="w-24 border border-line" />
+                  <span className="block">{clock(session, still.at)} {label}</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
     </section>
   );
 }

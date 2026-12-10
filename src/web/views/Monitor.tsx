@@ -3,7 +3,7 @@ import { Button } from 'react-aria-components';
 import type uPlot from 'uplot';
 import UplotReact from 'uplot-react';
 import 'uplot/dist/uPlot.min.css';
-import type { PlayerSample } from '../../shared/capture.ts';
+import { byNo, type PlayerSample } from '../../shared/capture.ts';
 import { RequestRole } from '../../shared/constants.ts';
 import { Severity } from '../../shared/issues.ts';
 import { sessionQoe } from '../../shared/playback.ts';
@@ -34,7 +34,7 @@ export function Monitor({ session, rows, samples, onOpen }: { session: Session; 
   const ladder = rows.filter((r) => r.issues.some((i) => /declared|differs|keyframe/i.test(i.name))).length;
   const qoe = useMemo(() => sessionQoe(session, samples.at(-1)?.at), [session, samples]);
   const [openNo, setOpenNo] = useState<number | null>(null);
-  const open = openNo === null ? undefined : rows[openNo - 1];
+  const open = openNo === null ? undefined : byNo(rows, openNo);
   const stalled = qoe.rebufferCount;
   const dropped = samples.at(-1)?.dropped ?? 0;
   const tiles: { title: string; tone: Tone; value: string; detail: string; section: string }[] = [

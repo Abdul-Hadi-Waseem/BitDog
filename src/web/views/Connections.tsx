@@ -3,7 +3,7 @@ import { AgGridReact } from 'ag-grid-react';
 import { useMemo, useState } from 'react';
 import { Button, ListBox, ListBoxItem, Popover, Select, SelectValue } from 'react-aria-components';
 import { Group, Panel, Separator } from 'react-resizable-panels';
-import type { CaptureInterface, Connection } from '../../shared/capture.ts';
+import { byNo, type CaptureInterface, type Connection } from '../../shared/capture.ts';
 import { linkRequests, PacketsApi, PCAP_EXTENSION, type LinkedRequest } from '../../shared/packets.ts';
 import type { Session } from '../../shared/session.ts';
 import { BUTTON } from '../OpenStream.tsx';
@@ -90,7 +90,7 @@ export function Connections({ session, rows }: { session: Session; rows: Row[] }
 /** One connection: its packet evidence and the requests it carried, each of which opens. */
 function Detail({ line, rows }: { line: Line; rows: Row[] }) {
   const [openNo, setOpenNo] = useState<number | null>(null);
-  const open = openNo === null ? undefined : rows[openNo - 1];
+  const open = openNo === null ? undefined : byNo(rows, openNo);
   return (
     <Group orientation="horizontal" className="h-full">
       <Panel defaultSize="35%" minSize="20%" className="overflow-auto p-2">
@@ -102,7 +102,7 @@ function Detail({ line, rows }: { line: Line; rows: Row[] }) {
           {line.requests.map(({ no, ambiguous }) => (
             <li key={no}>
               <Button onPress={() => setOpenNo(no)} className={`w-full truncate rounded px-1 text-left hover:bg-raised ${openNo === no ? 'bg-select' : ''}`}>
-                #{no} {rows[no - 1]?.file}{ambiguous && <span className="ml-1 text-warn">ambiguous</span>}
+                #{no} {byNo(rows, no)?.file}{ambiguous && <span className="ml-1 text-warn">ambiguous</span>}
               </Button>
             </li>
           ))}

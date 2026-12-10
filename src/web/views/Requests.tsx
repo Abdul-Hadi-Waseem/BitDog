@@ -4,7 +4,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { Columns3 } from 'lucide-react';
 import { Button, Input, Menu, MenuItem, MenuTrigger, Popover, SearchField, ToggleButton, type Selection } from 'react-aria-components';
 import { Group, Panel, Separator } from 'react-resizable-panels';
-import type { StreamRequest } from '../../shared/capture.ts';
+import { byNo, type StreamRequest } from '../../shared/capture.ts';
 import { cmcdNote } from '../../shared/cmcd.ts';
 import { Api } from '../../shared/constants.ts';
 import type { PacketCapture } from '../../shared/session.ts';
@@ -58,10 +58,10 @@ const readHidden = (): Set<string> => {
 const PAGE_SIZE = 1000;
 const DEFAULT_COLUMN: ColDef<Row> = { sortable: true, resizable: true, suppressHeaderMenuButton: true };
 
-/** `packets` says whether packet-level numbers exist, and why not. */
-export function Requests({ rows, pageOpened, packets }: { rows: Row[]; pageOpened: boolean; packets: PacketCapture }) {
+/** `packets` says whether packet-level numbers exist, and why not. `selectNo` opens with that request selected. */
+export function Requests({ rows, pageOpened, packets, selectNo }: { rows: Row[]; pageOpened: boolean; packets: PacketCapture; selectNo?: number }) {
   const [query, setQuery] = useState('');
-  const [follow, setFollow] = useState(true);
+  const [follow, setFollow] = useState(selectNo === undefined);
   const [hidden, setHidden] = useState(readHidden);
   const columns = useMemo(() => COLUMNS.map((c) => ({ ...c, hide: hidden.has(c.field!) })), [hidden]);
   const choose = (keys: Selection) => {
@@ -69,7 +69,7 @@ export function Requests({ rows, pageOpened, packets }: { rows: Row[]; pageOpene
     localStorage.setItem(HIDDEN_KEY, JSON.stringify([...next]));
     setHidden(next);
   };
-  const [selectedNo, setSelectedNo] = useState<number | null>(null);
+  const [selectedNo, setSelectedNo] = useState<number | null>(selectNo ?? null);
   const grid = useRef<GridApi<Row>>(null);
   const { shown, error } = useMemo(() => {
     try {
@@ -78,7 +78,7 @@ export function Requests({ rows, pageOpened, packets }: { rows: Row[]; pageOpene
       return { shown: rows, error: true };
     }
   }, [rows, query]);
-  const selected = selectedNo === null ? undefined : rows[selectedNo - 1];
+  const selected = selectedNo === null ? undefined : byNo(rows, selectedNo);
   useEffect(() => {
     if (!follow || !shown.length) return;
     grid.current?.paginationGoToLastPage();
@@ -111,6 +111,13 @@ export function Requests({ rows, pageOpened, packets }: { rows: Row[]; pageOpene
             rowSelection={{ mode: 'singleRow', checkboxes: false, enableClickSelection: true }} animateRows={false} suppressCellFocus={false}
             pagination paginationPageSize={PAGE_SIZE} paginationPageSizeSelector={[PAGE_SIZE, PAGE_SIZE * 5]}
             onGridReady={({ api }) => { grid.current = api; }}
+            onFirstDataRendered={({ api }) => {
+              const node = selectNo === undefined ? undefined : api.getRowNode(String(selectNo));
+              if (!node) return;
+              node.setSelected(true, true);
+              api.paginationGoToPage(Math.floor((node.rowIndex ?? 0) / PAGE_SIZE));
+              api.ensureNodeVisible(node, 'middle');
+            }}
             onRowSelected={({ node, data }) => { if (node.isSelected() && data) setSelectedNo(data.no); }}
             onRowClicked={() => setFollow(false)}
             onCellFocused={({ rowIndex, api }) => {

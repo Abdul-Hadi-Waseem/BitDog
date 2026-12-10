@@ -1,5 +1,6 @@
-import { app, BrowserWindow, dialog, Menu } from 'electron';
+import { app, BrowserWindow, dialog, Menu, Notification } from 'electron';
 import { DATA_DIR } from '../server/config.ts';
+import { MonitorEvent, monitorEvents } from '../server/monitor.ts';
 import { startServer, type RunningServer } from '../server/server.ts';
 
 const WINDOW = { width: 1360, height: 880, minWidth: 960, minHeight: 600, backgroundColor: '#0b0f12', titleBarStyle: 'hiddenInset' } as const;
@@ -33,6 +34,10 @@ async function start(): Promise<void> {
   await app.whenReady();
   setMenu();
   server = await startServer({ dataDir: DATA_DIR });
+  // A monitored stream's alerts, as macOS notifications; silent, as a long run is often left unattended.
+  monitorEvents.on(MonitorEvent.Opened, (alert) => {
+    if (Notification.isSupported()) new Notification({ title: alert.title, body: alert.detail, silent: true }).show();
+  });
   openWindow(server.url);
   app.on('second-instance', () => BrowserWindow.getAllWindows()[0]?.focus());
 }

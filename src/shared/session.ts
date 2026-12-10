@@ -6,6 +6,9 @@ import type { PlayerEvent } from './playback.ts';
 import type { Finding, LivePoint } from './timing.ts';
 import type { EmeEvent } from './eme.ts';
 import type { FaultLog } from './faults.ts';
+import type { Alert, MonitorState } from './monitor.ts';
+import type { StillFrame } from './stills.ts';
+import type { BundleOrigin } from './bundle.ts';
 
 /** One manifest or playlist. Only the raw text is stored; everything shown about it is parsed from that text. */
 export type CapturedDocument = {
@@ -79,7 +82,7 @@ export type MseLog = { appends: number; appendedBytes: number; lastAppendAt?: nu
 export type PacketCapture = { available: boolean; reason?: string; /** The interface packets are read from. */ interface?: string };
 
 /** A session on disk, as the list of saved sessions shows it. */
-export type SavedSession = Pick<Session, 'id' | 'startedAt' | 'endedAt' | 'status'> & { url: string; documents: number; incidents: number };
+export type SavedSession = Pick<Session, 'id' | 'startedAt' | 'endedAt' | 'status' | 'imported'> & { url: string; documents: number; incidents: number };
 
 export type Session = {
   version: typeof SESSION_VERSION;
@@ -118,4 +121,12 @@ export type Session = {
   documents: CapturedDocument[];
   /** Playlists BitDog asked for itself and could not read. */
   failures: FetchFailure[];
+  /** Stills of the page's own video kept at stall starts and quality switches, saved beside the session. Never a sequence. */
+  stills?: StillFrame[];
+  /** Set while, or after, the stream was monitored. */
+  monitor?: MonitorState;
+  /** Opened from an evidence bundle: read-only and redacted. */
+  imported?: BundleOrigin;
+  /** Alerts raised while monitoring, oldest first. */
+  alerts?: Alert[];
 };

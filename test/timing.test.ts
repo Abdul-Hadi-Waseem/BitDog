@@ -55,3 +55,16 @@ test('a gap across the viewer\'s seek or jump to live, or a stint on another run
   const other: StreamRequest = { ...load(10_000, 0, 0), role: RequestRole.Segment, documentId: 'other', text: undefined };
   assert.deepEqual(run([load(0, 10, 3), other, load(30_000, 20, 3)]).findings.map((f) => f.severity), [Severity.Info]);
 });
+
+test('an unchanged reload whose text left the window still counts, and none is kept without its text', () => {
+  const startedAt = Date.parse('2026-01-01T00:01:00Z');
+  const first = load(0, 1, 3, '2026-01-01T00:00:00Z');
+  const { text: _text, ...same } = { ...load(1000, 1, 3, '2026-01-01T00:00:00Z'), sameTextAs: first.no };
+  // The recorder's own list: its oldest request leaves memory between checks.
+  const requests: StreamRequest[] = [first, same];
+  assert.equal(run(requests, startedAt).behindLive.length, 2);
+  requests.splice(0, 1);
+  assert.deepEqual(run(requests, startedAt).behindLive.map((p) => p.seconds), [49]);
+  // A list never seen with that text: the reload is left out, not kept without a text.
+  assert.deepEqual(run([{ ...same }], startedAt).behindLive, []);
+});

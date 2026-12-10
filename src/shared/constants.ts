@@ -28,6 +28,12 @@ export type IncidentSource = (typeof IncidentSource)[keyof typeof IncidentSource
 export const CacheResult = { Hit: 'hit', Miss: 'miss', Unknown: 'unknown' } as const;
 export type CacheResult = (typeof CacheResult)[keyof typeof CacheResult];
 
+/**
+ * Requests held in memory, by the engine and by the dashboard: the newest this many. A long monitored run keeps every
+ * request on disk in the session's capture file; request numbers keep counting up, so they stay unique and stable.
+ */
+export const REQUEST_WINDOW = 100_000;
+
 export const Api = { session: '/api/session', events: '/api/events', saved: '/api/saved', requests: '/api/requests', documents: '/api/documents', setup: '/api/setup', report: '/api/report', throttle: '/api/throttle' } as const;
 /** The live update that carries new rows; the plain update carries the session itself. */
 export const CAPTURE_EVENT = 'capture';

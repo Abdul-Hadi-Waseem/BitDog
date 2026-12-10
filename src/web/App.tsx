@@ -1,4 +1,4 @@
-import { Activity, Cable, Film, KeyRound, GitCompareArrows, History, Layers, List, ListChecks, ListVideo, Megaphone, MonitorPlay, OctagonAlert, Server, Timer, Zap, type LucideIcon } from 'lucide-react';
+import { Activity, BellRing, Cable, Film, KeyRound, GitCompareArrows, History, Layers, List, ListChecks, ListVideo, Megaphone, MonitorPlay, OctagonAlert, Server, Timer, Zap, type LucideIcon } from 'lucide-react';
 import { useMemo, useState, type ReactNode } from 'react';
 import { ErrorBoundary } from 'react-error-boundary';
 import { useHotkeys } from 'react-hotkeys-hook';
@@ -33,17 +33,31 @@ import { LowLatency } from './views/LowLatency.tsx';
 import { Requests } from './views/Requests.tsx';
 import { Servers } from './views/Servers.tsx';
 import { Timing } from './views/Timing.tsx';
+import { AlertsPanel, MonitorToggle } from './AlertsPanel.tsx';
+import { ExportBundle } from './BundleDialog.tsx';
 
 const SECTION = 'flex cursor-default items-center gap-2 rounded px-2.5 py-1.5 text-muted hover:bg-raised selected:bg-accent-soft selected:text-text';
-/** Sidebar order; `key` is the digit that opens it with ⌘. */
-const SECTIONS: { id: string; label: string; icon: LucideIcon; key?: string }[] = [
-  { id: 'monitor', label: 'Monitor', icon: Activity, key: '1' }, { id: 'requests', label: 'Requests', icon: List, key: '2' },
-  { id: 'segments', label: 'Segments', icon: Film, key: '3' }, { id: 'playlists', label: 'Playlists', icon: ListVideo, key: '4' },
-  { id: 'ladder', label: 'Ladder', icon: Layers, key: '5' }, { id: 'timing', label: 'Timing', icon: Timer, key: '6' },
-  { id: 'player', label: 'Player', icon: MonitorPlay, key: '7' }, { id: 'spec', label: 'Spec checks', icon: ListChecks, key: '8' },
-  { id: 'servers', label: 'Servers', icon: Server, key: '9' }, { id: 'connections', label: 'Connections', icon: Cable }, { id: 'drm', label: 'DRM', icon: KeyRound }, { id: 'lowlatency', label: 'Low latency', icon: Zap },
-  { id: 'ads', label: 'Ads', icon: Megaphone }, { id: 'changes', label: 'Changes', icon: History }, { id: 'compare', label: 'Compare', icon: GitCompareArrows }, { id: 'failures', label: 'Failures', icon: OctagonAlert, key: '0' },
+/** Sidebar groups, in order, per docs/PRODUCT.md §2. */
+const Group = { Capture: 'Capture', Analyze: 'Analyze', Investigate: 'Investigate' } as const;
+type Group = (typeof Group)[keyof typeof Group];
+/** Sidebar order; `key` is the digit that opens it with ⌘: the first nine in order, ⌘0 for Failures. */
+const SECTIONS: { id: string; label: string; icon: LucideIcon; group: Group; key?: string }[] = [
+  { id: 'monitor', label: 'Monitor', icon: Activity, group: Group.Capture, key: '1' }, { id: 'requests', label: 'Requests', icon: List, group: Group.Capture, key: '2' },
+  { id: 'segments', label: 'Segments', icon: Film, group: Group.Capture, key: '3' }, { id: 'playlists', label: 'Playlists', icon: ListVideo, group: Group.Capture, key: '4' },
+  { id: 'player', label: 'Player', icon: MonitorPlay, group: Group.Capture, key: '5' }, { id: 'connections', label: 'Connections', icon: Cable, group: Group.Capture, key: '6' },
+  { id: 'ladder', label: 'Ladder', icon: Layers, group: Group.Analyze, key: '7' }, { id: 'timing', label: 'Timing', icon: Timer, group: Group.Analyze, key: '8' },
+  { id: 'spec', label: 'Spec checks', icon: ListChecks, group: Group.Analyze, key: '9' }, { id: 'lowlatency', label: 'Low latency', icon: Zap, group: Group.Analyze },
+  { id: 'ads', label: 'Ads', icon: Megaphone, group: Group.Analyze }, { id: 'drm', label: 'DRM', icon: KeyRound, group: Group.Analyze },
+  { id: 'changes', label: 'Changes', icon: History, group: Group.Analyze }, { id: 'servers', label: 'Servers', icon: Server, group: Group.Analyze },
+  { id: 'failures', label: 'Failures', icon: OctagonAlert, group: Group.Investigate, key: '0' }, { id: 'alerts', label: 'Alerts', icon: BellRing, group: Group.Investigate },
+  { id: 'compare', label: 'Compare', icon: GitCompareArrows, group: Group.Investigate },
 ];
+/**
+ * The tab list is `display: contents`, so its tabs and these headings share one flex column and CSS `order` puts each
+ * heading above its group; the headings stay outside the tab list and out of its keyboard navigation.
+ */
+const HEADINGS = Object.values(Group).map((group, n) => ({ group, order: SECTIONS.findIndex((s) => s.group === group) + n }));
+const orderOf = (index: number) => index + Object.values(Group).indexOf(SECTIONS[index]!.group) + 1;
 const FILTER_FIELD = 'input[aria-label="Filter"]';
 const ADDRESS_FIELD = 'input[aria-label="Page or manifest address"]';
 const HOTKEYS = { enableOnFormTags: true, preventDefault: true } as const;
@@ -58,6 +72,9 @@ export function App() {
   const { session, requests, samples, connected } = useSession();
   const [home, setHome] = useState(true);
   const [section, setSection] = useState('monitor');
+  // A request another view pointed at, opened in Requests.
+  const [openNo, setOpenNo] = useState<number>();
+  const openRequest = (no: number) => { setOpenNo(no); setSection('requests'); };
   const { theme, setTheme, dark } = useTheme();
   useHotkeys(SECTIONS.flatMap((s) => (s.key ? [`mod+${s.key}`] : [])), (_event, { keys }) => {
     const found = SECTIONS.find((s) => keys?.includes(s.key ?? ''));
@@ -82,13 +99,16 @@ export function App() {
   }
   const running = session?.status === SessionStatus.Opening || session?.status === SessionStatus.Recording;
   const flagged = rows.filter((row) => row.issues.length).length;
+  const openAlerts = session?.alerts?.filter((a) => a.end === undefined).length ?? 0;
   const offline = !connected && <p role="alert" className="bg-error px-3 py-1 text-app">BitDog’s engine is not answering. Quit BitDog and open it again.</p>;
   if (home || !session) return <div className="flex h-full flex-col"><div className="drag h-7 shrink-0" />{offline}<Guarded><Home live={session} onResume={() => setHome(false)} dark={dark} theme={<ThemeSwitch theme={theme} onChange={setTheme} />} /></Guarded></div>;
   const ready = streams.length > 0 || rows.length > 0 || session.incidents.length > 0;
   const counts: Record<string, ReactNode> = {
-    requests: <>{rows.length.toLocaleString()}{flagged > 0 && <span className="ml-1 text-warn">· {flagged}</span>}</>,
+    // Every request of the run is counted; memory holds the newest REQUEST_WINDOW of them.
+    requests: <>{(rows.at(-1)?.no ?? 0).toLocaleString()}{flagged > 0 && <span className="ml-1 text-warn">· {flagged}</span>}</>,
     timing: timing.findings.length > 0 && <span className="text-warn">{timing.findings.length}</span>,
     failures: session.incidents.length > 0 && <span className="text-error">{session.incidents.length}</span>,
+    alerts: openAlerts > 0 && <span className="text-error">{openAlerts}</span>,
   };
   return (
     <div className="flex h-full flex-col">
@@ -98,7 +118,9 @@ export function App() {
         <span className={`flex items-center gap-1.5 font-mono ${running ? 'text-accent' : 'text-muted'}`}>{running && <span className="live-dot" />}{running ? 'Capturing' : 'Finished'} {elapsed(session.startedAt, session.endedAt)}</span>
         <Throttle session={session} />
         <FaultPanel session={session} rows={rows} />
+        <MonitorToggle session={session} />
         <a href={reportUrl()} download className={BUTTON} title="A single HTML file with the findings, to share or attach to a ticket">Report</a>
+        <ExportBundle sessionId={session.id} />
         <Button isDisabled={!running} onPress={() => void stopSession()} className={BUTTON}>Stop <kbd className="ml-1 text-[10px] text-muted">⌘.</kbd></Button>
         <Button onPress={() => setHome(true)} className={BUTTON}>New stream</Button>
       </header>
@@ -107,34 +129,36 @@ export function App() {
       {ready ? (
         <>
           <Summary session={session} stream={streams[0]} samples={samples} />
-          <Tabs orientation="vertical" selectedKey={section} onSelectionChange={(key) => setSection(String(key))} className="flex min-h-0 flex-1">
-            <div className="flex w-44 shrink-0 flex-col border-r border-line bg-bar">
-              <TabList aria-label="Sections" className="flex flex-col gap-0.5 p-2">
-                {SECTIONS.map(({ id, label, icon: Icon, key }) => (
-                  <Tab key={id} id={id} className={SECTION}>
+          <Tabs orientation="vertical" selectedKey={section} onSelectionChange={(key) => { setOpenNo(undefined); setSection(String(key)); }} className="flex min-h-0 flex-1">
+            <div className="flex w-44 shrink-0 flex-col gap-0.5 overflow-y-auto border-r border-line bg-bar p-2">
+              {HEADINGS.map(({ group, order }) => <div key={group} aria-hidden style={{ order }} className="px-2.5 pt-2 pb-0.5 text-[10px] font-semibold tracking-wider text-muted uppercase first:pt-0">{group}</div>)}
+              <TabList aria-label="Sections" className="contents">
+                {SECTIONS.map(({ id, label, icon: Icon, key, group }, index) => (
+                  <Tab key={id} id={id} aria-label={`${label}${counts[id] ? `, ${counts[id]}` : ''}, ${group} group`} className={SECTION} style={{ order: orderOf(index) }}>
                     <Icon size={14} aria-hidden className="shrink-0" /><span className="flex-1">{label}</span>
                     <span className="font-mono text-[11px]">{counts[id] || (key && <kbd className="text-[10px] opacity-50">⌘{key}</kbd>)}</span>
                   </Tab>
                 ))}
               </TabList>
-              <div className="mt-auto p-2"><ThemeSwitch theme={theme} onChange={setTheme} /></div>
+              <div className="order-last mt-auto pt-2"><ThemeSwitch theme={theme} onChange={setTheme} /></div>
             </div>
             <TabPanel id="monitor" className="min-h-0 flex-1"><Guarded><Monitor session={session} rows={rows} samples={samples} onOpen={setSection} /></Guarded></TabPanel>
-            <TabPanel id="requests" className="min-h-0 flex-1"><Guarded><Requests key={session.id} rows={rows} pageOpened={session.input.kind === InputKind.Page} packets={session.packetCapture} /></Guarded></TabPanel>
+            <TabPanel id="requests" className="min-h-0 flex-1"><Guarded><Requests key={`${session.id} ${openNo}`} selectNo={openNo} rows={rows} pageOpened={session.input.kind === InputKind.Page} packets={session.packetCapture} /></Guarded></TabPanel>
             <TabPanel id="segments" className="min-h-0 flex-1"><Guarded><Segments key={session.id} rows={rows} findings={timing.findings} /></Guarded></TabPanel>
             <TabPanel id="playlists" className="min-h-0 flex-1"><Guarded><Playlists key={session.id} rows={rows} startedAt={Date.parse(session.startedAt)} /></Guarded></TabPanel>
             <TabPanel id="spec" className="min-h-0 flex-1"><Guarded><Spec stream={streams[0]} rows={rows} /></Guarded></TabPanel>
             <TabPanel id="lowlatency" className="min-h-0 flex-1"><Guarded><LowLatency rows={rows} /></Guarded></TabPanel>
             <TabPanel id="ads" className="min-h-0 flex-1"><Guarded><Ads key={session.id} session={session.id} stream={streams[0]} rows={rows} /></Guarded></TabPanel>
             <TabPanel id="changes" className="min-h-0 flex-1"><Guarded><Changes key={session.id} session={session} rows={rows} /></Guarded></TabPanel>
+            <TabPanel id="alerts" className="min-h-0 flex-1 overflow-auto"><Guarded><AlertsPanel session={session} now={samples.at(-1)?.at ?? rows.at(-1)?.request.at ?? 0} onOpen={openRequest} /></Guarded></TabPanel>
             <TabPanel id="compare" className="min-h-0 flex-1"><Guarded><Compare key={session.id} current={session} /></Guarded></TabPanel>
             <TabPanel id="connections" className="min-h-0 flex-1"><Guarded><Connections key={session.id} session={session} rows={rows} /></Guarded></TabPanel>
             <TabPanel id="drm" className="min-h-0 flex-1"><Guarded><Drm session={session} rows={rows} /></Guarded></TabPanel>
             <TabPanel id="ladder" className="min-h-0 flex-1"><Guarded><Ladder key={session.id} streams={streams} rows={rows} /></Guarded></TabPanel>
-            <TabPanel id="timing" className="min-h-0 flex-1"><Guarded><Timing findings={timing.findings} behindLive={timing.behindLive} /></Guarded></TabPanel>
+            <TabPanel id="timing" className="min-h-0 flex-1"><Guarded><Timing findings={timing.findings} behindLive={timing.behindLive} rows={rows} samples={samples} onOpenRequest={openRequest} /></Guarded></TabPanel>
             <TabPanel id="servers" className="min-h-0 flex-1"><Guarded><Servers rows={rows} servers={session.servers} packets={session.packetCapture} /></Guarded></TabPanel>
             <TabPanel id="player" className="min-h-0 flex-1"><Guarded><Player samples={samples} rows={rows} session={session} /></Guarded></TabPanel>
-            <TabPanel id="failures" className="min-h-0 flex-1"><Guarded><Failures incidents={session.incidents} pageOpened={session.input.kind === InputKind.Page} /></Guarded></TabPanel>
+            <TabPanel id="failures" className="min-h-0 flex-1"><Guarded><Failures session={session} rows={rows} samples={samples} pageOpened={session.input.kind === InputKind.Page} onOpenRequest={openRequest} onOpen={setSection} /></Guarded></TabPanel>
           </Tabs>
         </>
       ) : <Waiting session={session} />}

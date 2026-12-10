@@ -1,9 +1,9 @@
 import { randomUUID } from 'node:crypto';
-import { appendFileSync, mkdirSync, renameSync, writeFileSync } from 'node:fs';
+import { appendFileSync, closeSync, mkdirSync, openSync, readSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout } from 'node:timers/promises';
-import type { CaptureBatch, Connection, PlayerSample, ServerStats, StreamRequest } from '../shared/capture.ts';
-import { DocumentKind, FetchedBy, RequestRole, SESSION_VERSION, SessionStatus, type InputKind } from '../shared/constants.ts';
+import { byNo, type CaptureBatch, type Connection, type PlayerSample, type ServerStats, type StreamRequest } from '../shared/capture.ts';
+import { DocumentKind, FetchedBy, REQUEST_WINDOW, RequestRole, SESSION_VERSION, SessionStatus, type InputKind } from '../shared/constants.ts';
 import { documentKind, mediaFacts, parseMedia, rangeKey } from '../shared/hls.ts';
 import { MseEventKind, type CapturedDocument, type Incident, type PlayerLibrary, type Session } from '../shared/session.ts';
 import { findDocument, groupStreams, rungName } from '../shared/streams.ts';
@@ -43,10 +43,15 @@ export class Recorder {
   readonly session: Session;
   readonly #dir: string;
   readonly #events: RecorderEvents;
+  /** The newest `REQUEST_WINDOW` requests; every one is also in the capture file. */
   readonly #requests: StreamRequest[] = [];
+  /** Where each batch with requests starts in the capture file, to read an older request back. */
+  readonly #batches: { first: number; offset: number; bytes: number }[] = [];
+  #fileBytes = 0;
   readonly #samples: PlayerSample[] = [];
   readonly #listed = new Map<string, Listed>();
   readonly #reading = new Set<Promise<unknown>>();
+  /** The number of the last request sent, and how many samples were. */
   #sent = { requests: 0, samples: 0 };
   #captureTimer: NodeJS.Timeout | undefined;
   #timingTimer: NodeJS.Timeout | undefined;
@@ -114,13 +119,35 @@ export class Recorder {
 
   /** A request with its body, for the dashboard's detail view. A playlist that did not change borrows the earlier text. */
   request(no: number): StreamRequest | undefined {
-    const request = this.#requests[no - 1];
-    return request?.sameTextAs ? { ...request, text: this.#requests[request.sameTextAs - 1]?.text } : request;
+    const request = this.#at(no);
+    return request?.sameTextAs ? { ...request, text: this.#at(request.sameTextAs)?.text } : request;
   }
 
-  /** Everything already sent out, for a dashboard that connects late. The rest reaches it with the next batch. */
+  /** From memory, or read back from the capture file when it is older than the window kept in memory. */
+  #at(no: number): StreamRequest | undefined {
+    const found = byNo(this.#requests, no);
+    const batch = found ? undefined : this.#batches.findLast((b) => b.first <= no);
+    if (!batch) return found;
+    try {
+      const fd = openSync(join(this.#dir, CAPTURE_FILE), 'r');
+      const line = Buffer.alloc(batch.bytes);
+      readSync(fd, line, 0, batch.bytes, batch.offset);
+      closeSync(fd);
+      return byNo((JSON.parse(line.toString()) as CaptureBatch).requests, no);
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** Everything already sent out that is still in memory, for a dashboard that connects late. The rest reaches it with the next batch. */
   get capture(): CaptureBatch {
-    return { sessionId: this.session.id, requests: this.#requests.slice(0, this.#sent.requests), samples: this.#samples.slice(0, this.#sent.samples) };
+    const sent = this.#sent.requests - (this.#requests[0]?.no ?? 1) + 1;
+    return { sessionId: this.session.id, requests: this.#requests.slice(0, Math.max(0, sent)), samples: this.#samples.slice(0, this.#sent.samples) };
+  }
+
+  /** Every request and sample in memory, not copied: for checks that run often and only read. */
+  get rows(): { requests: readonly StreamRequest[]; samples: readonly PlayerSample[] } {
+    return { requests: this.#requests, samples: this.#samples };
   }
 
   /** `range` is the request's Range header, for playlists that cut one file into segments. */
@@ -156,7 +183,6 @@ export class Recorder {
 
   addRequest(request: Omit<StreamRequest, 'no'>): void {
     if (this.ended) return;
-    if (this.#requests.length >= Limits.requests) return this.addProblem(`More than ${Limits.requests.toLocaleString()} requests. BitDog stopped adding new ones; open the stream again to keep capturing.`);
     const documentId = request.documentId ?? this.#documentAt(request.url)?.id;
     // A playlist that did not change since its last load is stored once.
     const previous = request.text === undefined ? undefined : this.#requests.findLast((r) => r.documentId === documentId && r.text !== undefined);
@@ -172,7 +198,7 @@ export class Recorder {
     const injected = this.#injected.get(key);
     this.#injected.delete(key);
     if (request.server) this.streamServers.add(request.server);
-    this.#requests.push({ ...request, text, facts, sameTextAs: text === request.text ? undefined : previous?.no, documentId, injected, no: this.#requests.length + 1 });
+    this.#requests.push({ ...request, text, facts, sameTextAs: text === request.text ? undefined : previous?.no, documentId, injected, no: (this.#requests.at(-1)?.no ?? 0) + 1 });
     this.#captured();
   }
 
@@ -423,18 +449,23 @@ export class Recorder {
     }, Timing.notifyMs);
   }
 
-  /** Only what is new: to the dashboard, and onto the end of the session's capture file. */
+  /** Only what is new: to the dashboard, and onto the end of the session's capture file. Then older requests leave memory. */
   #sendCapture(): void {
-    const batch = { sessionId: this.session.id, requests: this.#requests.slice(this.#sent.requests), samples: this.#samples.slice(this.#sent.samples) };
+    const batch = { sessionId: this.session.id, requests: this.#requests.filter((r) => r.no > this.#sent.requests), samples: this.#samples.slice(this.#sent.samples) };
     if (!batch.requests.length && !batch.samples.length) return;
-    this.#sent = { requests: this.#requests.length, samples: this.#samples.length };
+    this.#sent = { requests: this.#requests.at(-1)?.no ?? 0, samples: this.#samples.length };
     this.#events.onCapture({ ...batch, requests: batch.requests.map(lightRequest) });
     try {
       mkdirSync(this.#dir, { recursive: true, mode: 0o700 });
-      appendFileSync(join(this.#dir, CAPTURE_FILE), `${JSON.stringify(batch)}\n`, { mode: 0o600 });
+      const line = `${JSON.stringify(batch)}\n`;
+      appendFileSync(join(this.#dir, CAPTURE_FILE), line, { mode: 0o600 });
+      const bytes = Buffer.byteLength(line);
+      if (batch.requests[0]) this.#batches.push({ first: batch.requests[0].no, offset: this.#fileBytes, bytes });
+      this.#fileBytes += bytes;
     } catch (err) {
       this.addProblem(`This session is not being saved: ${(err as Error).message}`);
     }
+    this.#requests.splice(0, this.#requests.length - REQUEST_WINDOW);
   }
 
   #changed(): void {

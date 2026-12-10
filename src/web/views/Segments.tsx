@@ -9,6 +9,7 @@ import { TrackKind } from '../../shared/tracks.ts';
 import { ms } from '../format.ts';
 import type { Row } from '../rows.ts';
 import { Selected } from './Requests.tsx';
+import { byNo } from '../../shared/capture.ts';
 
 const CELL_W = 14;
 const CELL_H = 18;
@@ -46,14 +47,14 @@ export function Segments({ rows, findings }: { rows: Row[]; findings: Finding[] 
     const audio = new Map(segments.map((r) => [r.rung, r.audio]));
     const rungs = [...audio.keys()].toSorted((a, b) => Number(audio.get(a)) - Number(audio.get(b)) || parseInt(b) - parseInt(a));
     const counts = Map.groupBy(cells.values(), (r) => r.rung);
-    const misaligned = new Set(findings.filter((f) => f.check === TimingCheck.Misaligned && f.requestNo).map((f) => rows[f.requestNo! - 1]?.seq));
+    const misaligned = new Set(findings.filter((f) => f.check === TimingCheck.Misaligned && f.requestNo).map((f) => byNo(rows, f.requestNo!)?.seq));
     return { rungs, counts, cells, misaligned, sequences: [...new Set(segments.map((r) => r.seq!))].toSorted((a, b) => a - b), discontinuous: new Set(segments.filter((r) => r.request.discontinuity).map((r) => r.seq)) };
   }, [rows, findings]);
   const columns = useVirtualizer({ horizontal: true, count: sequences.length, getScrollElement: () => scroller.current, estimateSize: () => CELL_W, overscan: 30 });
   useEffect(() => {
     if (follow && sequences.length) columns.scrollToIndex(sequences.length - 1, { align: 'end' });
   }, [follow, sequences.length, columns]);
-  const selected = selectedNo === null ? undefined : rows[selectedNo - 1];
+  const selected = selectedNo === null ? undefined : byNo(rows, selectedNo);
   if (!sequences.length) return <p className="p-3 text-muted">No segment has been fetched yet.</p>;
   const { tone, legend } = METRICS[metric];
   return (

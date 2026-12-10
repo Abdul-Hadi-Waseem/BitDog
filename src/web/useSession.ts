@@ -1,6 +1,6 @@
 import { useEffect, useReducer, useState } from 'react';
 import type { CaptureBatch, PlayerSample, StreamRequest } from '../shared/capture.ts';
-import { Api, CAPTURE_EVENT, type ThrottlePreset } from '../shared/constants.ts';
+import { Api, CAPTURE_EVENT, REQUEST_WINDOW, type ThrottlePreset } from '../shared/constants.ts';
 import type { SavedSession, Session } from '../shared/session.ts';
 
 /** `connected` is false when the engine stopped answering. */
@@ -16,9 +16,10 @@ function apply(live: Live, change: Change): Live {
   }
   if ('batch' in change) {
     const { sessionId, requests, samples } = change.batch;
-    // A batch that starts again from the first request is the whole capture, sent again, for example on reopening.
-    const same = sessionId === live.captureOf && requests[0]?.no !== 1;
-    return { ...live, captureOf: sessionId, requests: same ? [...live.requests, ...requests] : requests, samples: same ? [...live.samples, ...samples] : samples };
+    // A batch that does not follow on from the newest request is the whole capture, sent again, for example on reopening.
+    const same = sessionId === live.captureOf && (requests[0]?.no ?? Infinity) > (live.requests.at(-1)?.no ?? 0);
+    // Only the newest requests are held, as in the engine; numbers keep counting, so older ones are still asked for by number.
+    return { ...live, captureOf: sessionId, requests: (same ? [...live.requests, ...requests] : requests).slice(-REQUEST_WINDOW), samples: same ? [...live.samples, ...samples] : samples };
   }
   // A new connection sends everything again.
   return change.connected ? { ...live, connected: true, requests: [], samples: [] } : { ...live, connected: false };

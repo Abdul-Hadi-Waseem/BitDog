@@ -14,6 +14,9 @@ import { renderReport } from './report.ts';
 import { compareRoutes } from './routes/compare.ts';
 import { packetRoutes } from './routes/packets.ts';
 import { faultsRoutes } from './routes/faults.ts';
+import { bundleRoutes } from './routes/bundle.ts';
+import { monitorRoutes } from './routes/monitor.ts';
+import { stillsRoutes } from './routes/stills.ts';
 import { listSaved, loadSaved } from './saved.ts';
 import { setupState, startSetup } from './setup.ts';
 import { SetupAction } from '../shared/setup.ts';
@@ -61,6 +64,9 @@ export async function startServer(options: CaptureOptions & { port?: number }): 
   await app.register(compareRoutes, { dataDir: options.dataDir });
   await app.register(packetRoutes, { dataDir: options.dataDir, session: () => engine.session });
   await app.register(faultsRoutes, { engine });
+  await app.register(bundleRoutes, { dataDir: options.dataDir });
+  await app.register(stillsRoutes, { engine, dataDir: options.dataDir });
+  await app.register(monitorRoutes, { engine });
   app.get(Api.events, { sse: 'only' }, async (_request, reply) => {
     reply.sse.keepAlive();
     reply.sse.onClose(() => listeners.delete(reply));

@@ -8,6 +8,7 @@ import { ms } from '../format.ts';
 import { GRID_THEME } from '../grid.ts';
 import type { Row } from '../rows.ts';
 import { Selected } from './Requests.tsx';
+import { byNo } from '../../shared/capture.ts';
 
 /** A live playlist unchanged for longer than this many target durations is stale (Eyevinn's hls-monitor uses the same idea). */
 const STALE_TARGETS = 1.5;
@@ -56,7 +57,7 @@ export function Playlists({ rows, startedAt }: { rows: Row[]; startedAt: number 
   const [selectedNo, setSelectedNo] = useState<number | null>(null);
   const loads = useMemo(() => toLoads(rows, startedAt), [rows, startedAt]);
   const flagged = loads.filter((l) => l.flags).length;
-  const selected = selectedNo === null ? undefined : rows[selectedNo - 1];
+  const selected = selectedNo === null ? undefined : byNo(rows, selectedNo);
   return (
     <div className="flex h-full flex-col">
       <p className="border-b border-line px-3 py-1 text-muted">

@@ -23,11 +23,12 @@ export function Compare({ current }: { current: Session }) {
     <section aria-label="Compare" className="h-full overflow-auto select-text">
       <div className="flex flex-wrap items-center gap-3 border-b border-line bg-bar px-3 py-1.5">
         <h2 className="font-semibold">Compare</h2>
+        {current.imported && <span className="text-muted">this capture: imported · redacted</span>}
         <label className="flex items-center gap-2">
           <span className="text-muted">with</span>
           <select value={other} onChange={(e) => { setOther(e.target.value); setRef(null); }} className="rounded border border-line bg-transparent px-1">
             <option value="">choose a saved session…</option>
-            {saved.filter((s) => s.id !== current.id).map((s) => <option key={s.id} value={s.id}>{when(s.startedAt)} · {s.url}</option>)}
+            {saved.filter((s) => s.id !== current.id).map((s) => <option key={s.id} value={s.id}>{when(s.startedAt)} · {s.url}{s.imported ? ' · imported · redacted' : ''}</option>)}
           </select>
         </label>
         {diff && <span className="text-muted">{diff.alignedSegments} segments aligned by {diff.alignedBy}</span>}

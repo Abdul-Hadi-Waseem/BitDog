@@ -1,17 +1,22 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
-import { EventEmitter } from 'node:events';
+import { EventEmitter, once } from 'node:events';
+import { setTimeout as delay } from 'node:timers/promises';
 import type { BrowserContext } from 'playwright-core';
 import { networkThrottle } from '../src/server/browser.ts';
-import { CAPTURE_FILE, SESSION_FILE, SESSIONS_FOLDER } from '../src/server/config.ts';
+import { CAPTURE_FILE, LOOPBACK, SESSION_FILE, SESSIONS_FOLDER } from '../src/server/config.ts';
+import { latestStill, Still } from '../src/server/stills.ts';
+import { StillReason } from '../src/shared/stills.ts';
 import { startServer, type RunningServer } from '../src/server/server.ts';
 import { audioLayout, AudioLayout } from '../src/shared/audio.ts';
 import { Api, DocumentKind, FetchedBy, IncidentSource, RequestRole, SessionStatus, THROTTLE_NEEDS_PAGE, THROTTLE_PRESETS, ThrottlePreset } from '../src/shared/constants.ts';
 import { drmAnswer, Protection } from '../src/shared/drm.ts';
-import type { CaptureBatch } from '../src/shared/capture.ts';
+import { byNo, type CaptureBatch } from '../src/shared/capture.ts';
 import { parseMedia } from '../src/shared/hls.ts';
 import { PlayerEventKind, qoeOf, stallCauses } from '../src/shared/playback.ts';
 import { MseEventKind, type SavedSession, type Session } from '../src/shared/session.ts';
@@ -228,7 +233,7 @@ test('measures a stall and names the late segment behind it', async () => {
   const [stall] = qoe.stalls;
   assert.ok(stall!.end - stall!.start > 1000, JSON.stringify(stall));
   const [cause] = stallCauses(stall!, requests);
-  assert.match(requests[cause!.no - 1]!.url, /seg_\d_2\.m4s$/);
+  assert.match(byNo(requests, cause!.no)!.url, /seg_\d_2\.m4s$/);
   assert.match(cause!.reason, /still downloading when the stall began/);
 });
 
@@ -358,12 +363,60 @@ test('Media Source: aborted appends are not counted, a refused append keeps the 
 });
 
 test('a player that adds its own query to segment addresses still has its segments matched to their rungs', async () => {
-  await open(`${site.origin}/viewer`, complete);
-  await open(`${site.origin}/open/joint.m3u8`, (s) => s.status === SessionStatus.Ended);
-  const folder = readdirSync(join(dataDir, SESSIONS_FOLDER)).toSorted().at(-2)!;
-  const requests = readFileSync(join(dataDir, SESSIONS_FOLDER, folder, CAPTURE_FILE), 'utf8').trim().split('\n').flatMap((line) => (JSON.parse(line) as CaptureBatch).requests);
-  const segments = requests.filter((r) => r.role === RequestRole.Segment && !r.fetchedBy && r.url.includes('viewer=7'));
+  // Read from this session's own folder until the player's own segments are in it, decoded: `complete` only means the
+  // playlists are read, and the player may not have asked for a segment yet.
+  const { id } = await open(`${site.origin}/viewer`, complete);
+  const file = join(dataDir, SESSIONS_FOLDER, id, CAPTURE_FILE);
+  const viewerSegments = () => (existsSync(file) ? readFileSync(file, 'utf8').trim().split('\n') : []).flatMap((line) => (JSON.parse(line) as CaptureBatch).requests)
+    .filter((r) => r.role === RequestRole.Segment && !r.fetchedBy && r.url.includes('viewer=7'));
+  const deadline = Date.now() + WAIT_MS;
+  while (!viewerSegments().some((r) => r.tracks?.length) && Date.now() < deadline) await delay(100);
+  await fetch(bitdog.url + Api.session, { method: 'DELETE' });
+  const segments = viewerSegments();
   assert.ok(segments.length > 0, 'the player asked with its own query');
   assert.ok(segments.every((r) => r.documentId && r.sequence !== undefined), JSON.stringify(segments.map((r) => [r.url, r.documentId, r.sequence])));
   assert.ok(segments.some((r) => r.tracks?.length), 'and they were decoded');
+});
+
+/** A JPEG's width, from its start-of-frame marker. */
+function jpegWidth(jpeg: Buffer): number {
+  assert.equal(jpeg.readUInt16BE(0), 0xffd8, 'a JPEG');
+  for (let i = 2; i < jpeg.length;) {
+    const marker = jpeg.readUInt16BE(i);
+    if (marker === 0xffc0 || marker === 0xffc2) return jpeg.readUInt16BE(i + 7);
+    i += 2 + jpeg.readUInt16BE(i + 2);
+  }
+  throw new Error('No start of frame');
+}
+
+test('keeps stills of the page video: the newest in memory, one per stall start on disk, small JPEGs, never a sequence', async () => {
+  const session = await open(`${site.origin}/stall`, (s) => qoeOf(s.playback ?? [], Infinity).stalls.length > 0 && (s.stills ?? []).some((still) => still.reason === StillReason.Waiting));
+  const latest = latestStill(session.id);
+  assert.ok(latest, 'the newest still is held');
+  assert.ok(jpegWidth(latest.jpeg) <= Still.widthPx && latest.jpeg.length < 64 * 1024, `${jpegWidth(latest.jpeg)} px, ${latest.jpeg.length} bytes`);
+  assert.ok(session.stills!.length <= Still.kept);
+  for (const still of session.stills!) {
+    const file = join(newest(), Still.folder, still.file);
+    assert.equal(statSync(file).mode & 0o777, 0o600);
+    assert.ok(jpegWidth(readFileSync(file)) <= Still.widthPx);
+  }
+});
+
+test('takes no still while the page is hidden', async () => {
+  // The /watch page, told it is hidden; everything else comes from the fixture site.
+  const hide = '<script>Object.defineProperty(document, "visibilityState", { get: () => "hidden" });</script>';
+  const proxy = createServer(async (request, response) => {
+    const answer = await fetch(`${site.origin}${request.url === '/hidden' ? '/watch' : request.url}`, { headers: { referer: request.headers.referer ?? '' } });
+    const body = Buffer.from(await answer.arrayBuffer());
+    response.writeHead(answer.status, { 'content-type': answer.headers.get('content-type') ?? '' }).end(request.url === '/hidden' ? Buffer.concat([Buffer.from(hide), body]) : body);
+  }).listen(0, LOOPBACK);
+  await once(proxy, 'listening');
+  try {
+    const session = await open(`http://${LOOPBACK}:${(proxy.address() as AddressInfo).port}/hidden`, (s) => qoeOf(s.playback ?? [], Infinity).firstFrameAt !== undefined);
+    await new Promise((resolve) => setTimeout(resolve, 3000));
+    assert.equal(latestStill(session.id), undefined);
+    assert.deepEqual(session.stills ?? [], []);
+  } finally {
+    proxy.close();
+  }
 });

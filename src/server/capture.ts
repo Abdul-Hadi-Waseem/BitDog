@@ -12,7 +12,7 @@ import { directFetcher } from './fetch.ts';
 import { Follower } from './follower.ts';
 import { startPacketCapture } from './packets.ts';
 import { Recorder } from './recorder.ts';
-import { loadSaved } from './saved.ts';
+import { loadSaved, type Saved } from './saved.ts';
 
 export type EngineEvents = { onSession: (session: Session) => void; onCapture: (batch: CaptureBatch) => void };
 /** `packets: false` skips packet capture, for tests that must not read this Mac's network traffic. */
@@ -24,7 +24,7 @@ export class CaptureEngine {
   readonly #events: EngineEvents;
   #recorder: Recorder | undefined;
   /** A saved session being looked at instead of a live one. */
-  #viewing: { session: Session; capture: CaptureBatch } | undefined;
+  #viewing: Saved | undefined;
   #stopCapture: (() => Promise<void>) | undefined;
   #throttle: PageCapture['throttle'] | undefined;
   #faults: PageCapture['faults'] | undefined;
@@ -47,12 +47,14 @@ export class CaptureEngine {
     return capture ? { ...capture, requests: capture.requests.map(lightRequest) } : null;
   }
 
+  /** The live capture's rows in memory, not copied, for checks that run often. Undefined while a saved session is shown. */
+  get rows(): Recorder['rows'] | undefined {
+    return this.#viewing ? undefined : this.#recorder?.rows;
+  }
+
   /** One request with its body. */
   request(no: number): StreamRequest | undefined {
-    if (!this.#viewing) return this.#recorder?.request(no);
-    const { requests } = this.#viewing.capture;
-    const request = requests[no - 1];
-    return request?.sameTextAs ? { ...request, text: requests[request.sameTextAs - 1]?.text } : request;
+    return this.#viewing ? this.#viewing.request(no) : this.#recorder?.request(no);
   }
 
   /** The newest full text of a manifest or playlist. */
@@ -115,7 +117,7 @@ export class CaptureEngine {
       await this.#stopCurrent();
       this.#viewing = saved;
       this.#events.onSession(saved.session);
-      this.#events.onCapture(saved.capture);
+      this.#events.onCapture({ ...saved.capture, requests: saved.capture.requests.map(lightRequest) });
       return true;
     });
   }

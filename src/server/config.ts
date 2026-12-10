@@ -13,6 +13,8 @@ export const CAPTURE_FILE = 'capture.jsonl';
 /** The texts of media playlists, appended each time one changes. */
 export const DOCUMENTS_FILE = 'documents.jsonl';
 export const SESSION_FILE = 'session.json';
+/** Saved files are read this much at a time. */
+export const READ_CHUNK_BYTES = 1024 * 1024;
 
 export const LOOPBACK = '127.0.0.1';
 export const LOOPBACK_NAMES: readonly string[] = [LOOPBACK, 'localhost'];
@@ -32,6 +34,7 @@ export const Limits = {
   livePoints: 5000,
   /** Video element events kept per session. */
   playerEvents: 50_000,
+  /** Most requests an imported evidence bundle may hold. */
   requests: 100_000,
   /** Addresses the segment index remembers. */
   listed: 50_000,

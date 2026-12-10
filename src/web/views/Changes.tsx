@@ -5,6 +5,7 @@ import { sessionQoe } from '../../shared/playback.ts';
 import type { Session } from '../../shared/session.ts';
 import { useLoadTexts, type TextCache } from '../playlistTexts.ts';
 import type { Row } from '../rows.ts';
+import { byNo } from '../../shared/capture.ts';
 
 /**
  * Each playlist's last text, and the changes found so far, outside the view so a tab switch reads nothing again. A load
@@ -36,7 +37,7 @@ export function Changes({ session, rows }: { session: Session; rows: Row[] }) {
   const loads = useMemo(() => rows.filter((r) => (r.type === RequestRole.Playlist || r.type === RequestRole.Manifest) && r.request.documentId && typeof r.status === 'number' && r.status < 400), [rows]);
   const { value: changes, pending } = useLoadTexts(cache, session.id, loads, addText, reset, changesNow, source);
   const requests = useMemo(() => rows.map((r) => r.request), [rows]);
-  const av = useMemo(() => avOffsets(requests, (r) => rows[r.no - 1]?.rung ?? ''), [requests, rows]);
+  const av = useMemo(() => avOffsets(requests, (r) => byNo(rows, r.no)?.rung ?? ''), [requests, rows]);
   const { switches, unsettled } = useMemo(() => edgeSwitches(requests.filter((r) => !r.fetchedBy), sessionQoe(session).stalls), [requests, session]);
   const playlists = new Set(loads.map((r) => r.request.documentId)).size;
   const kinds = [...new Set(changes.map((x) => x.kind))];

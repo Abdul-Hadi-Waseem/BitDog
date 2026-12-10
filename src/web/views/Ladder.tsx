@@ -1,7 +1,7 @@
-import type { ColDef, ColGroupDef } from 'ag-grid-community';
+import type { ColDef, ColGroupDef, GridApi } from 'ag-grid-community';
 import { AgGridReact } from 'ag-grid-react';
-import { useMemo, useState } from 'react';
-import { ToggleButton, ToggleButtonGroup } from 'react-aria-components';
+import { useMemo, useRef, useState } from 'react';
+import { Button, ToggleButton, ToggleButtonGroup } from 'react-aria-components';
 import { Group, Panel, Separator } from 'react-resizable-panels';
 import { Api, DocumentKind } from '../../shared/constants.ts';
 import { useFetched } from '../useSession.ts';
@@ -16,6 +16,11 @@ import { RawText } from './RawText.tsx';
 
 type Rung = Record<'name' | 'declaredSize' | 'realSize' | 'codecs' | 'type' | 'format' | 'target' | 'window' | 'pdt' | 'tracks' | 'loadedBy', string>
   & Partial<Record<'declaredFps' | 'realFps' | 'peak' | 'average' | 'realPeak' | 'realAverage' | 'gop' | 'segments' | 'captured', number>> & { id: string };
+
+/** A measured bitrate further than this share over the declared one is a discrepancy, as in the request checks. */
+const TOLERANCE = 0.1;
+/** Frames per second closer than this count as the same rate. */
+const FPS_TOLERANCE = 0.5;
 
 const rate = ({ value }: { value?: number | null }) => bitrate(value ?? undefined);
 const right = { type: 'rightAligned' } as const;
@@ -43,12 +48,19 @@ export function Ladder({ streams, rows }: { streams: Stream[]; rows: Row[] }) {
   const [line, setLine] = useState<number | null>(null);
   const stream = streams.find((s) => s.root.id === streamId) ?? streams[0];
   const rungs = useMemo(() => (stream ? toRungs(stream, rows) : []), [stream, rows]);
+  const grid = useRef<GridApi<Rung>>(null);
   if (!stream) return <p className="p-3 text-muted">No manifest has been read yet.</p>;
   const documents = [stream.root, ...stream.playlists.flatMap((p) => p.document ?? [])];
   const selected = documents.find((d) => d.id === selectedId) ?? stream.root;
   const select = (id: string) => {
     setSelectedId(id);
     setLine(null);
+  };
+  const pick = (id: string) => {
+    select(id);
+    const node = grid.current?.getRowNode(id);
+    node?.setSelected(true, true);
+    if (node) grid.current?.ensureNodeVisible(node);
   };
   return (
     <div className="flex h-full flex-col">
@@ -57,11 +69,12 @@ export function Ladder({ streams, rows }: { streams: Stream[]; rows: Row[] }) {
           {streams.map((s, i) => <ToggleButton key={s.root.id} id={s.root.id} className="shrink-0 rounded px-2 py-0.5 selected:bg-select">{i === 0 ? 'Main video' : `Also loaded: ${new URL(s.root.url).host}`}</ToggleButton>)}
         </ToggleButtonGroup>
       )}
+      <Comparison rungs={rungs} selectedId={selected.id} onSelect={pick} />
       <Group orientation="vertical" className="min-h-0 flex-1">
         <Panel defaultSize="45%" minSize="15%">
           <AgGridReact<Rung>
             theme={GRID_THEME} rowData={rungs} columnDefs={COLUMNS} getRowId={({ data }) => data.id} rowSelection={{ mode: 'singleRow', checkboxes: false, enableClickSelection: true }}
-            onRowClicked={({ data }) => data && select(data.id)}
+            onGridReady={({ api }) => { grid.current = api; }} onRowClicked={({ data }) => data && select(data.id)}
           />
         </Panel>
         <Separator className="split" />
@@ -74,6 +87,63 @@ export function Ladder({ streams, rows }: { streams: Stream[]; rows: Row[] }) {
         </Panel>
       </Group>
     </div>
+  );
+}
+
+/** How a measured rung differs from its manifest entry; empty when it is as declared. */
+function differences(r: Rung): string[] {
+  const over = (real: number | undefined, declared: number | undefined, what: string) =>
+    real && declared && real > declared * (1 + TOLERANCE) ? [`+${Math.round((real / declared - 1) * 100)}% ${what} over declared`] : [];
+  return [
+    ...over(r.realPeak, r.peak, 'peak'), ...over(r.realAverage, r.average, 'average'),
+    ...(r.declaredSize && r.realSize && r.declaredSize !== r.realSize ? [`picture ${r.realSize}, not ${r.declaredSize}`] : []),
+    ...(r.declaredFps && r.realFps && Math.abs(r.declaredFps - r.realFps) > FPS_TOLERANCE ? [`${r.realFps} fps, not ${r.declaredFps}`] : []),
+  ];
+}
+
+/** Each rung's declared bitrate (outlined) against its measured peak (light) and average (solid), with picture, fps, GOP and codecs. */
+function Comparison({ rungs, selectedId, onSelect }: { rungs: Rung[]; selectedId: string; onSelect: (id: string) => void }) {
+  const shown = rungs.filter((r) => r.peak);
+  if (!shown.length) return null;
+  const scale = Math.max(...shown.flatMap((r) => [r.peak ?? 0, r.realPeak ?? 0]));
+  const width = (value = 0) => `${(value / scale) * 100}%`;
+  const measured = shown.filter((r) => r.captured);
+  const differing = measured.map((r) => ({ r, list: differences(r) })).filter((x) => x.list.length);
+  return (
+    <section aria-label="Declared against measured" className="max-h-[45%] shrink-0 overflow-auto border-b border-line">
+      <p className="border-b border-line bg-bar px-3 py-1.5 font-semibold">
+        {!measured.length ? <span className="font-normal text-muted">No segment has been measured yet: each rung is compared once one of its segments is read.</span>
+          : differing.length ? <span className="text-warn">⚠ {differing.length} of {shown.length} rungs differ from the manifest: {differing.map(({ r, list }) => `${r.name} (${list.join(', ')})`).join('; ')}</span>
+            : <span className="text-good">✓ All {measured.length} measured rungs as declared</span>}
+      </p>
+      <div className="grid grid-cols-[6rem_minmax(12rem,1fr)_auto_auto_auto_auto_minmax(14rem,auto)] items-center gap-x-4 px-3 py-1 text-[12px]">
+        <span className="text-muted">Rung</span><span className="text-muted">Bitrate: declared ▭ · measured peak ░ · average █</span>
+        <span className="text-muted">Picture</span><span className="text-muted">fps</span><span className="text-muted">GOP</span><span className="text-muted">Codecs</span><span className="text-muted">Verdict</span>
+        {shown.map((r) => {
+          const list = differences(r);
+          const tone = list.length ? 'bg-warn' : 'bg-info';
+          return (
+            <Button key={r.id} onPress={() => onSelect(r.id)} aria-label={`${r.name}: ${list.length ? list.join(', ') : r.captured ? 'as declared' : 'not measured'}`}
+              className={`col-span-full grid grid-cols-subgrid items-center rounded py-0.5 text-left hover:bg-raised ${r.id === selectedId ? 'bg-select' : ''}`}>
+              <span className="font-semibold">{r.name}</span>
+              <span className="flex flex-col gap-0.5" title={`declared ${bitrate(r.peak)}, measured peak ${bitrate(r.realPeak) || '–'}, average ${bitrate(r.realAverage) || '–'}`}>
+                <span className="relative h-2.5">
+                  <span className={`absolute inset-y-0 left-0 rounded-sm opacity-35 ${tone}`} style={{ width: width(r.realPeak) }} />
+                  <span className="absolute inset-y-0 left-0 rounded-sm border border-line-strong" style={{ width: width(r.peak) }} />
+                </span>
+                <span className="relative h-1.5"><span className={`absolute inset-y-0 left-0 rounded-sm ${tone}`} style={{ width: width(r.realAverage) }} /></span>
+                <span className="num text-muted">{bitrate(r.peak)} → {r.realPeak ? `${bitrate(r.realPeak)} peak, ${bitrate(r.realAverage)} avg` : 'not measured'}</span>
+              </span>
+              <span className="num">{r.declaredSize || r.realSize || '–'}{r.declaredSize && r.realSize && r.realSize !== r.declaredSize ? <span className="text-warn"> → {r.realSize}</span> : ''}</span>
+              <span className="num">{r.declaredFps ?? (r.realFps ? <span title="Not declared; measured">{r.realFps}</span> : '–')}{r.declaredFps && r.realFps && r.realFps !== r.declaredFps ? <span className={list.some((d) => d.includes('fps')) ? 'text-warn' : ''}> → {r.realFps}</span> : ''}</span>
+              <span className="num">{r.gop ? `${r.gop.toFixed(2)} s` : '–'}</span>
+              <span className="num truncate text-muted">{r.codecs || '–'}</span>
+              <span>{list.length ? <span className="text-warn">⚠ {list.join(', ')}</span> : r.captured ? <span className="text-good">✓ as declared</span> : <span className="text-muted">not measured yet</span>}</span>
+            </Button>
+          );
+        })}
+      </div>
+    </section>
   );
 }
 
