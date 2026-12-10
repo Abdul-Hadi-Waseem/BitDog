@@ -1,4 +1,4 @@
-import { Activity, Film, Layers, List, ListChecks, ListVideo, Megaphone, MonitorPlay, OctagonAlert, Server, Timer, Zap, type LucideIcon } from 'lucide-react';
+import { Activity, Cable, Film, KeyRound, GitCompareArrows, History, Layers, List, ListChecks, ListVideo, Megaphone, MonitorPlay, OctagonAlert, Server, Timer, Zap, type LucideIcon } from 'lucide-react';
 import { useMemo, useState, type ReactNode } from 'react';
 import { ErrorBoundary } from 'react-error-boundary';
 import { useHotkeys } from 'react-hotkeys-hook';
@@ -24,6 +24,11 @@ import { Playlists } from './views/Playlists.tsx';
 import { Segments } from './views/Segments.tsx';
 import { Spec } from './views/Spec.tsx';
 import { Ads } from './views/Ads.tsx';
+import { Changes } from './views/Changes.tsx';
+import { Compare } from './views/Compare.tsx';
+import { Connections } from './views/Connections.tsx';
+import { Drm } from './views/Drm.tsx';
+import { FaultPanel } from './FaultPanel.tsx';
 import { LowLatency } from './views/LowLatency.tsx';
 import { Requests } from './views/Requests.tsx';
 import { Servers } from './views/Servers.tsx';
@@ -36,8 +41,8 @@ const SECTIONS: { id: string; label: string; icon: LucideIcon; key?: string }[] 
   { id: 'segments', label: 'Segments', icon: Film, key: '3' }, { id: 'playlists', label: 'Playlists', icon: ListVideo, key: '4' },
   { id: 'ladder', label: 'Ladder', icon: Layers, key: '5' }, { id: 'timing', label: 'Timing', icon: Timer, key: '6' },
   { id: 'player', label: 'Player', icon: MonitorPlay, key: '7' }, { id: 'spec', label: 'Spec checks', icon: ListChecks, key: '8' },
-  { id: 'servers', label: 'Servers', icon: Server, key: '9' }, { id: 'lowlatency', label: 'Low latency', icon: Zap },
-  { id: 'ads', label: 'Ads', icon: Megaphone }, { id: 'failures', label: 'Failures', icon: OctagonAlert, key: '0' },
+  { id: 'servers', label: 'Servers', icon: Server, key: '9' }, { id: 'connections', label: 'Connections', icon: Cable }, { id: 'drm', label: 'DRM', icon: KeyRound }, { id: 'lowlatency', label: 'Low latency', icon: Zap },
+  { id: 'ads', label: 'Ads', icon: Megaphone }, { id: 'changes', label: 'Changes', icon: History }, { id: 'compare', label: 'Compare', icon: GitCompareArrows }, { id: 'failures', label: 'Failures', icon: OctagonAlert, key: '0' },
 ];
 const FILTER_FIELD = 'input[aria-label="Filter"]';
 const ADDRESS_FIELD = 'input[aria-label="Page or manifest address"]';
@@ -92,6 +97,7 @@ export function App() {
         <span className="min-w-0 flex-1 truncate text-muted select-text">{session.input.url}</span>
         <span className={`flex items-center gap-1.5 font-mono ${running ? 'text-accent' : 'text-muted'}`}>{running && <span className="live-dot" />}{running ? 'Capturing' : 'Finished'} {elapsed(session.startedAt, session.endedAt)}</span>
         <Throttle session={session} />
+        <FaultPanel session={session} rows={rows} />
         <a href={reportUrl()} download className={BUTTON} title="A single HTML file with the findings, to share or attach to a ticket">Report</a>
         <Button isDisabled={!running} onPress={() => void stopSession()} className={BUTTON}>Stop <kbd className="ml-1 text-[10px] text-muted">⌘.</kbd></Button>
         <Button onPress={() => setHome(true)} className={BUTTON}>New stream</Button>
@@ -120,6 +126,10 @@ export function App() {
             <TabPanel id="spec" className="min-h-0 flex-1"><Guarded><Spec stream={streams[0]} rows={rows} /></Guarded></TabPanel>
             <TabPanel id="lowlatency" className="min-h-0 flex-1"><Guarded><LowLatency rows={rows} /></Guarded></TabPanel>
             <TabPanel id="ads" className="min-h-0 flex-1"><Guarded><Ads key={session.id} session={session.id} stream={streams[0]} rows={rows} /></Guarded></TabPanel>
+            <TabPanel id="changes" className="min-h-0 flex-1"><Guarded><Changes key={session.id} session={session} rows={rows} /></Guarded></TabPanel>
+            <TabPanel id="compare" className="min-h-0 flex-1"><Guarded><Compare key={session.id} current={session} /></Guarded></TabPanel>
+            <TabPanel id="connections" className="min-h-0 flex-1"><Guarded><Connections key={session.id} session={session} rows={rows} /></Guarded></TabPanel>
+            <TabPanel id="drm" className="min-h-0 flex-1"><Guarded><Drm session={session} rows={rows} /></Guarded></TabPanel>
             <TabPanel id="ladder" className="min-h-0 flex-1"><Guarded><Ladder key={session.id} streams={streams} rows={rows} /></Guarded></TabPanel>
             <TabPanel id="timing" className="min-h-0 flex-1"><Guarded><Timing findings={timing.findings} behindLive={timing.behindLive} /></Guarded></TabPanel>
             <TabPanel id="servers" className="min-h-0 flex-1"><Guarded><Servers rows={rows} servers={session.servers} packets={session.packetCapture} /></Guarded></TabPanel>

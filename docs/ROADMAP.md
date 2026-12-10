@@ -15,3 +15,13 @@ The full product covers eight areas. The first release (see SPEC.md) covers the 
 
 Ideas not yet placed: pushing a known test stream and scoring the output against it; an
 assistant skill that drives the analyzer and explains a session.
+
+## Phase 2 (owner, 10 Dec 2026)
+- DASH: MPD parsing, SegmentTemplate/Timeline, period and representation views, DASH-IF conformance checks,
+  and every HLS-only check given its DASH counterpart. HLS stays the only analysed format until then; DASH
+  manifests are recognised and say so.
+- Picture and sound checks: black screen, frozen picture, silence, and relative quality per rung (blockiness,
+  blur, a score against the top rung), from frames decoded in memory with only the scores kept.
+- The same segment from another edge or from the origin, compared by status, headers, timing and a hash.
+- Encoder fingerprint: encoder settings written into the stream, profile and level, rungs encoded differently.
+- An MCP / assistant integration that reads a session's evidence and explains it, never adding verdicts.

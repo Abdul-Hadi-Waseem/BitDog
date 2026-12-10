@@ -83,7 +83,8 @@ body { background: var(--app); color: var(--text); font: 12px/1.4 var(--font-san
 
 /* The window has no title bar, so the top strip moves it. */
 .drag { -webkit-app-region: drag; }
-.drag :is(input, button) { -webkit-app-region: no-drag; }
+/* Anything you click in the title strip must not start a window drag. */
+.drag :is(input, button, a, select, [role="button"], [role="switch"]) { -webkit-app-region: no-drag; }
 
 .row-manifest { background: var(--row-manifest); }
 .row-audio { background: var(--row-audio); }

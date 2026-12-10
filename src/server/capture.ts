@@ -5,6 +5,7 @@ import { DocumentKind, FetchedBy, InputKind, THROTTLE_NEEDS_PAGE, type Throttle 
 import { parseMedia } from '../shared/hls.ts';
 import type { Session } from '../shared/session.ts';
 import { isHttpUrl } from '../shared/streams.ts';
+import { FAULTS_NEED_PAGE } from '../shared/faults.ts';
 import { capturePage, NO_BROWSER, type PageCapture } from './browser.ts';
 import { isManifestPath } from './detect.ts';
 import { directFetcher } from './fetch.ts';
@@ -26,6 +27,7 @@ export class CaptureEngine {
   #viewing: { session: Session; capture: CaptureBatch } | undefined;
   #stopCapture: (() => Promise<void>) | undefined;
   #throttle: PageCapture['throttle'] | undefined;
+  #faults: PageCapture['faults'] | undefined;
   /** Cuts short a slow server, so Stop and Quit never wait for it. */
   #abort = new AbortController();
   readonly #queue = new PQueue({ concurrency: 1 });
@@ -73,7 +75,7 @@ export class CaptureEngine {
       this.#recorder = recorder;
       try {
         if (kind === InputKind.Manifest) this.#stopCapture = await readManifest(recorder, url, signal, headers, this.#options.packets);
-        else ({ stop: this.#stopCapture, throttle: this.#throttle } = await capturePage(recorder, url, { ...this.#options, keepSignedIn }));
+        else ({ stop: this.#stopCapture, throttle: this.#throttle, faults: this.#faults } = await capturePage(recorder, url, { ...this.#options, keepSignedIn }));
       } catch (err) {
         recorder.end(signal.aborted ? undefined : explain(err as Error));
       }
@@ -90,6 +92,13 @@ export class CaptureEngine {
     (recorder.session.throttle ??= []).push({ at: Date.now() - Date.parse(recorder.session.startedAt), name, limit });
     this.#events.onSession(recorder.session);
     return null;
+  }
+
+  /** The fault injector of the page being captured, or why there is none. */
+  get faults(): PageCapture['faults'] | string {
+    const recorder = this.#recorder;
+    if (this.#viewing || !recorder || recorder.ended) return 'Nothing is being captured.';
+    return this.#faults ?? (recorder.session.input.kind === InputKind.Manifest ? FAULTS_NEED_PAGE : 'The page is still opening.');
   }
 
   stop(): Promise<void> {
@@ -115,6 +124,7 @@ export class CaptureEngine {
     await this.#stopCapture?.();
     this.#stopCapture = undefined;
     this.#throttle = undefined;
+    this.#faults = undefined;
     this.#recorder?.end();
   }
 }

@@ -4,7 +4,7 @@ import { audioLayout } from '../shared/audio.ts';
 import type { CaptureBatch } from '../shared/capture.ts';
 import { DocumentKind } from '../shared/constants.ts';
 import { drmAnswer } from '../shared/drm.ts';
-import { findIssues, limitAt, limitNote, type Severity } from '../shared/issues.ts';
+import { findIssues, INJECTED_NOTE, limitAt, limitNote, type Severity } from '../shared/issues.ts';
 import { sessionQoe, stallCauses } from '../shared/playback.ts';
 import type { Session } from '../shared/session.ts';
 import { SpecStatus, specChecks } from '../shared/spec.ts';
@@ -60,8 +60,8 @@ export function renderReport(session: Session, { requests, samples }: CaptureBat
   for (const request of requests) {
     const limit = limitAt(session.throttle, request.at);
     for (const issue of findIssues(request, request.documentId ? playlists.get(request.documentId)?.variant : undefined, session.throttle)) {
-      // Requests made under BitDog's own network limit are counted apart, so the table says so.
-      const key = limit && issue.measured.endsWith(limitNote(limit)) ? `${issue.name},${limitNote(limit)}` : issue.name;
+      // Requests made under BitDog's own network limit or changed by its fault injection are counted apart, so the table says so.
+      const key = request.injected ? `${issue.name}${INJECTED_NOTE}` : limit && issue.measured.endsWith(limitNote(limit)) ? `${issue.name},${limitNote(limit)}` : issue.name;
       const seen = counted.get(key);
       if (seen) seen.count++;
       else counted.set(key, { ...issue, count: 1 });

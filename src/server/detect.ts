@@ -1,3 +1,4 @@
+import type { EmeEvent } from '../shared/eme.ts';
 import { Limits } from './config.ts';
 
 const MANIFEST_PATH = /\.(m3u8?|mpd)$/i;
@@ -30,7 +31,9 @@ export const HLS_JS_NAME = 'hls.js';
 export type MediaFailure = { source: 'video' | 'drm'; message: string };
 /** A media event as the page saw it: `seq` counts up in each frame, `t` is ms since 1970, `video` numbers the element. */
 /** Media Source Extensions events share the list, with `video` 0 and the SourceBuffer's `mime`, the append's `bytes` and the browser's `message`. */
-export type PageMediaEvent = { seq: number; video: number; kind: string; t: number; position: number; height: number; mime?: string; bytes?: number; message?: string };
+/** EME steps share it too, with `video` 0 and their details in `eme`; `initData` is PSSH boxes in base64, read and dropped by the engine. */
+export type PageMediaEvent = { seq: number; video: number; kind: string; t: number; position: number; height: number; mime?: string; bytes?: number; message?: string; eme?: PageEme };
+export type PageEme = Omit<EmeEvent, 'at' | 'kind' | 'systemIds'> & { initData?: string };
 export type VideoFacts = {
   position: number; buffer: number; width: number; height: number; paused: boolean; dropped: number; frames: number;
   readyState: number; networkState: number; seekableEnd?: number; shownWidth: number; shownHeight: number; hidden: boolean;
@@ -170,24 +173,84 @@ export function watchMedia(): void {
   }
   if (!('MediaKeySystemAccess' in window)) return;
 
+  // Each step goes on the same list, on the same clock. Payloads never do: only sizes, types and names. PSSH init data
+  // is passed on once, for the engine to read the system IDs from.
+  const eme = (kind: string, details: PageEme = {}) => push({ video: 0, kind: `eme-${kind}`, position: 0, height: 0, eme: details });
+  const reason = (err: unknown) => (err instanceof Error ? `${err.name}: ${err.message}` : String(err));
+  const hex = (id: BufferSource) => [...(ArrayBuffer.isView(id) ? new Uint8Array(id.buffer, id.byteOffset, id.byteLength) : new Uint8Array(id))].map((b) => b.toString(16).padStart(2, '0')).join('');
+  const base64 = (data: BufferSource | null) => (data && data.byteLength <= 4096 ? btoa(String.fromCharCode(...(ArrayBuffer.isView(data) ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength) : new Uint8Array(data)))) : undefined);
+  const sessionIds = new WeakMap<MediaKeySession, number>();
+  let sessions = 0;
+
+  const { requestMediaKeySystemAccess } = Navigator.prototype;
+  Navigator.prototype.requestMediaKeySystemAccess = async function (keySystem, iterable) {
+    // An iterable can be read once only, so the browser gets the same array.
+    const configs = [...iterable];
+    const asked = configs.flatMap((c) => [...(c.videoCapabilities ?? []), ...(c.audioCapabilities ?? [])].flatMap((cap) => cap.robustness || []));
+    try {
+      const access = await requestMediaKeySystemAccess.call(this, keySystem, configs);
+      const got = access.getConfiguration();
+      eme('access', { keySystem, robustness: [...(got.videoCapabilities ?? []), ...(got.audioCapabilities ?? [])].flatMap((cap) => cap.robustness || []) });
+      return access;
+    } catch (err) {
+      eme('access-denied', { keySystem, robustness: asked, error: reason(err) });
+      throw err;
+    }
+  };
   const { createMediaKeys } = MediaKeySystemAccess.prototype;
   MediaKeySystemAccess.prototype.createMediaKeys = async function () {
     const keys = await createMediaKeys.call(this);
     Object.defineProperty(keys, mark, { value: this.keySystem });
+    eme('create-keys', { keySystem: this.keySystem });
     return keys;
   };
-  const { update } = MediaKeySession.prototype;
+  const { setMediaKeys } = HTMLMediaElement.prototype;
+  HTMLMediaElement.prototype.setMediaKeys = async function (keys) {
+    const keySystem = keys ? (Reflect.get(keys, mark) as string | undefined) : undefined;
+    try {
+      await setMediaKeys.call(this, keys);
+      eme('set-keys', { keySystem });
+    } catch (err) {
+      eme('set-keys-failed', { keySystem, error: reason(err) });
+      throw err;
+    }
+  };
+  window.addEventListener('encrypted', (event) => {
+    if (event instanceof MediaEncryptedEvent) eme('encrypted', { initDataType: event.initDataType, initData: event.initDataType === 'cenc' ? base64(event.initData) : undefined });
+  }, true);
+  const { update, generateRequest } = MediaKeySession.prototype;
+  MediaKeySession.prototype.generateRequest = function (initDataType, initData) {
+    const session = sessionIds.get(this);
+    eme('generate-request', { session, initDataType, initData: initDataType === 'cenc' ? base64(initData) : undefined });
+    const result = generateRequest.call(this, initDataType, initData);
+    result.catch((err: unknown) => eme('generate-failed', { session, error: reason(err) }));
+    return result;
+  };
   MediaKeySession.prototype.update = function (response) {
+    const session = sessionIds.get(this);
     const result = update.call(this, response);
+    result.then(() => eme('update', { session, bytes: response.byteLength }), (err: unknown) => eme('update-failed', { session, bytes: response.byteLength, error: reason(err) }));
     result.catch((err: Error) => failures.push({ source: 'drm', message: `Licence refused: ${err.message}` }));
     return result;
   };
   const { createSession } = MediaKeys.prototype;
   MediaKeys.prototype.createSession = function (type) {
     const session = createSession.call(this, type);
-    session.addEventListener('keystatuseschange', () => session.keyStatuses.forEach((status) => {
-      if (['expired', 'output-restricted', 'internal-error'].includes(status)) failures.push({ source: 'drm', message: `Key status: ${status}` });
-    }));
+    const id = ++sessions;
+    sessionIds.set(session, id);
+    eme('create-session', { session: id, sessionType: type ?? 'temporary', keySystem: Reflect.get(this, mark) as string | undefined });
+    session.addEventListener('message', (event) => eme('message', { session: id, messageType: event.messageType, bytes: event.message.byteLength }));
+    let expiration = NaN;
+    session.addEventListener('keystatuseschange', () => {
+      const keys: { id: string; status: string }[] = [];
+      session.keyStatuses.forEach((status, keyId) => {
+        keys.push({ id: hex(keyId), status });
+        if (['expired', 'output-restricted', 'internal-error'].includes(status)) failures.push({ source: 'drm', message: `Key status: ${status}` });
+      });
+      eme('key-statuses', { session: id, keys });
+      if (Number.isFinite(session.expiration) && session.expiration !== expiration) eme('expiration', { session: id, expiration: (expiration = session.expiration) });
+    });
+    void session.closed.then((why) => eme('close', { session: id, error: typeof why === 'string' ? why : undefined }));
     return session;
   };
 }

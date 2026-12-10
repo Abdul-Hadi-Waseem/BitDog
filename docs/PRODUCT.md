@@ -8,6 +8,20 @@
 
 ---
 
+## 0. Positioning, and what Chrome already does (decided 10 Dec 2026)
+
+BitDog does not replace Chrome DevTools; it uses Chrome's own network and media data and adds what a browser cannot
+know: that these requests are a stream. It reads the playlists, decodes every segment on every rung including the
+ones the player skipped, lines up network, media timestamps and player events on one clock, and says which layer
+most likely failed on this route, with the evidence one click away. It keeps metadata, not video, and never claims a
+global fault from one Mac. If you only need a waterfall, use DevTools.
+
+So the request table, timing breakdown, raw view, filter, column chooser and throttling are plumbing, not the
+headline; the Chrome media log feeds the diagnosis rather than competing with DevTools' Media panel. Not built:
+request replay and a response-body viewer (generic HTTP tooling that drifts towards a downloader), replaying a
+captured session (it would need the video itself), and a packet list inside BitDog (Wireshark does it: BitDog
+exports a headers-only capture instead). Packet data stays evidence for the diagnosis and the Connections view.
+
 ## 1. Product principles
 
 1. **Evidence before conclusions.** Every alert and diagnosis links to the exact request, playlist entry, segment, browser event or media sample that supports it.
@@ -43,10 +57,8 @@
 
 ### Configure
 - **Settings** — appearance, browser, privacy, storage, export and capture defaults.
-- **Capture Profiles** — reusable presets such as Live HLS, VOD DASH, DRM Playback, Low Bandwidth and Deep Inspection.
-- **Command Palette** — global actions and navigation.
-- **Stream Diff** — compare manifests, ladders, segment metadata and configuration snapshots.
-- **Storage Explorer** — inspect session disk usage, archive and delete local captures.
+- Not now (trimmed 10 Dec 2026, see §0): Capture Profiles, Command Palette, Storage Explorer. Stream Diff is covered by
+  session compare and the Changes view.
 
 ## 3. Screen-by-screen product requirements
 
@@ -94,7 +106,7 @@ cdn:akamai
 size:>2mb
 ```
 
-Features: saved filters, URL search, grouping, failed-only view, request replay where safe, HAR export, raw headers, response body, timing breakdown and links to related playlist/segment/player events.
+Features: saved filters, URL search, grouping, failed-only view, HAR export, raw headers, timing breakdown and links to related playlist/segment/player events.
 
 ### 3.5 Media Inspector
 Split into **Playlist** and **Segment** views.
@@ -144,10 +156,6 @@ Save captures locally with metadata and searchable tags. Reopen sessions offline
 
 ## 4. Additional high-value workspaces
 
-- **Capture Profiles:** reusable capture settings and retention policies.
-- **Command Palette:** keyboard-first navigation, filters, export and capture controls.
-- **Stream Diff:** side-by-side manifest, ladder, metadata and configuration differences.
-- **Storage Explorer:** per-session and per-artifact disk usage, archive and cleanup.
 - **Incident Bookmarks:** pin important moments and add engineer annotations.
 - **Evidence Bundle:** export a self-contained, redacted session package for another engineer to inspect.
 

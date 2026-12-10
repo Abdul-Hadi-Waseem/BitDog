@@ -1,5 +1,8 @@
 import type { PlayerSample, ServerStats, StreamRequest } from './capture.ts';
+import { AV_LABEL, avOffsets, edgeSwitches, SwitchKind } from './changes.ts';
 import { CacheResult, IncidentSource, RequestRole } from './constants.ts';
+import { describeFault, type InjectedFault } from './faults.ts';
+import { rangeKey } from './hls.ts';
 import { findIssues, limitAt, Severity } from './issues.ts';
 import { sessionQoe, stallCauses, type Stall } from './playback.ts';
 import { MseEventKind, type Incident, type MseEvent, type Session } from './session.ts';
@@ -29,7 +32,7 @@ export const EVIDENCE_SECTION: Readonly<Record<EvidenceKind, string | undefined>
 export const Rule = {
   Refused: 'refused', PlaylistStalled: 'playlist-stalled', MediaFailed: 'media-failed', SlowFirstByte: 'slow-first-byte', LowThroughput: 'low-throughput',
   MissSlow: 'miss-slow', MediaTiming: 'media-timing', AppendFailed: 'append-failed', BufferFull: 'buffer-full', DecodeFailed: 'decode-failed', Licence: 'licence',
-  Stall: 'stall', FramesStopped: 'frames-stopped', DroppedFrames: 'dropped-frames', Rendition: 'rendition',
+  Stall: 'stall', FramesStopped: 'frames-stopped', DroppedFrames: 'dropped-frames', Rendition: 'rendition', EdgeSwitch: 'edge-switch', Injected: 'injected',
 } as const;
 export type Rule = (typeof Rule)[keyof typeof Rule];
 
@@ -62,6 +65,8 @@ const FROZEN_SAMPLES = 3;
 const DROPPED_SHARE = 0.1;
 const MIN_FRAMES = 250;
 const MAX_EVIDENCE = 5;
+/** Cache MISSes in a row after an edge switch that count as a burst. */
+const MISS_BURST = 3;
 const ABORTED = 'net::ERR_ABORTED';
 const MEDIA: ReadonlySet<string> = new Set([RequestRole.Segment, RequestRole.Part, RequestRole.Init, RequestRole.Key]);
 const MALFORMED: ReadonlySet<string> = new Set(['Cannot be decoded', 'No keyframe at the start', 'Resolution differs', 'Frame rate differs', 'Above the declared bitrate', 'Duration differs']);
@@ -90,20 +95,23 @@ type Ctx = DiagnosisInput & {
 
 /** The session's faults as hypotheses per layer, each with the evidence for it and against the other layers. Pure. */
 export function diagnose(input: DiagnosisInput): Diagnosis {
-  const { session, requests } = input;
+  const { requests } = input;
+  // Requests BitDog's own fault injection changed are left out of every delivery verdict, like the browser's reports of them.
+  const injectedUrls = new Set(input.session.faults?.injected.map((f) => rangeKey(f.url, f.range)));
+  const session = { ...input.session, incidents: input.session.incidents.filter((i) => !(i.source === IncidentSource.Network && i.url && injectedUrls.has(rangeKey(i.url, i.range)))) };
   const playlists = new Map(groupStreams(session).flatMap((x) => x.playlists).flatMap((p) => (p.document ? [[p.document.id, p] as const] : [])));
   const start = Date.parse(session.startedAt);
   const c: Ctx = {
-    ...input, start, playlists, servers: new Map(session.servers.map((x) => [x.server, x])),
-    player: requests.filter((r) => !r.fetchedBy),
+    ...input, session, start, playlists, servers: new Map(session.servers.map((x) => [x.server, x])),
+    player: requests.filter((r) => !r.fetchedBy && !r.injected),
     rung: (r) => { const p = r.documentId ? playlists.get(r.documentId) : undefined; return p ? rungName(p) : ''; },
     limit: (at) => limitAt(session.throttle, at), time: (iso) => Date.parse(iso) - start,
   };
   const incidents = [
     ...refused(c), ...playlistStalled(c), ...mediaFailed(c), ...slowFirstByte(c), ...lowThroughput(c), ...missSlow(c), ...mediaTiming(c),
-    ...appendFailed(c), ...endedWithError(c), ...decodeFailed(c), ...licence(c), ...stalls(c), ...framesStopped(c), ...rendition(c),
+    ...appendFailed(c), ...endedWithError(c), ...decodeFailed(c), ...licence(c), ...stalls(c), ...framesStopped(c), ...rendition(c), ...edgeSwitch(c), ...injected(c),
   ].toSorted((a, b) => Number(a.severity !== Severity.Error) - Number(b.severity !== Severity.Error) || b.to - a.to);
-  return { incidents, answers: [slowest(c), stuckAtRung(c), behindLive(c)].flatMap((a) => a ?? []), checked: checked(c) };
+  return { incidents, answers: [slowest(c), stuckAtRung(c), behindLive(c), avTimestamps(c)].flatMap((a) => a ?? []), checked: checked(c) };
 }
 
 function fromRequest(c: Ctx, r: StreamRequest, text: string): Evidence {
@@ -116,6 +124,12 @@ const fromMse = (e: MseEvent): Evidence => ({
   text: `MSE ${e.kind} at ${s(e.at)}${e.mime ? ` on ${e.mime}` : ''}${e.bytes ? `, ${e.bytes.toLocaleString()} bytes` : ''}${e.message ? `: ${e.message}` : ''}`,
 });
 const fromServer = (text: string): Evidence => ({ kind: EvidenceKind.Server, origin: EvidenceOrigin.Packets, text });
+const fromFault = (c: Ctx, f: InjectedFault): Evidence => {
+  const r = c.requests.filter((x) => x.injected === f.ruleId && isFaulted(x, f)).toSorted((a, b) => Math.abs(a.at - f.at) - Math.abs(b.at - f.at))[0];
+  return { kind: EvidenceKind.Request, origin: EvidenceOrigin.BitDog, at: f.at, requestNo: r?.no, text: `BitDog injected ${f.what} at ${s(f.at)} on ${[f.rung, f.role, f.sequence === undefined ? '' : `seq ${f.sequence}`].filter(Boolean).join(' ')}` };
+};
+/** The request a fault changed: the same address and, for a file cut into segments, the same byte range. */
+const isFaulted = (r: StreamRequest, f: InjectedFault) => rangeKey(r.url, r.requestHeaders.range) === rangeKey(f.url, f.range);
 const fromStall = (stall: Stall): Evidence => ({ kind: EvidenceKind.PlayerEvent, origin: EvidenceOrigin.Browser, at: stall.start, text: `Waited at ${s(stall.start)} for ${s(stall.end - stall.start)}${stall.ongoing ? ', still waiting' : ''}, playhead ${stall.position.toFixed(1)} s` });
 
 function incident(rule: Rule, key: string, fields: Omit<DiagnosisIncident, 'id' | 'rule' | 'from' | 'to' | 'supporting'> & { supporting: Evidence[] }): DiagnosisIncident {
@@ -124,6 +138,18 @@ function incident(rule: Rule, key: string, fields: Omit<DiagnosisIncident, 'id' 
 }
 
 const notPlayer = (text: string, evidence: Evidence[] = []): Clearing => ({ layer: Layer.Player, text: `Not a player issue: ${text}`, evidence });
+/** What BitDog injected on purpose clears every delivery layer. */
+const injectedClears = (evidence: Evidence[]): Clearing[] => [Layer.Cdn, Layer.Origin, Layer.Network].map((layer) => ({ layer, text: 'BitDog injected this; not a CDN, origin or network fault.', evidence }));
+/** A verdict on what followed a fault BitDog injected in the LOOK_BACK_MS before `at`: the player's reaction to a test. */
+function afterInjected(c: Ctx, at: number, found: DiagnosisIncident): DiagnosisIncident {
+  const faults = (c.session.faults?.injected ?? []).filter((f) => f.at <= at && f.at >= at - LOOK_BACK_MS);
+  if (!faults.length) return found;
+  const evidence = faults.slice(-MAX_EVIDENCE).map((f) => fromFault(c, f));
+  return {
+    ...found, severity: Severity.Warning, layer: Layer.Player, headline: `${found.headline}, after a fault BitDog injected on purpose`,
+    supporting: [...found.supporting, ...evidence], clearing: [...found.clearing, ...injectedClears(evidence)],
+  };
+}
 /** A request that got no answer at all (no HTTP status): the connection first, the edge second. Shared so every rule says the same. */
 const NO_ANSWER = { layer: Layer.Network, alternative: { layer: Layer.Cdn, text: 'The edge reset or dropped the connection.' } } as const;
 
@@ -164,7 +190,8 @@ function refused(c: Ctx): DiagnosisIncident[] {
     ...(earlier ? [fromRequest(c, earlier, 'the same playlist loaded fine earlier, then was refused: typical of a token or session that ran out')] : []),
   ];
   const signed = Boolean(expiry) || SIGNED.test(first.url);
-  return [incident(Rule.Refused, String(first.documentId ?? first.no), {
+  // Keyed by what stays the same from one capture to the next, so a comparison matches the same verdict.
+  return [incident(Rule.Refused, c.rung(first) || first.role, {
     severity: Severity.Error, layer: signed ? Layer.Drm : Layer.Cdn, strength: expired ? Strength.Strong : earlier || signed ? Strength.Moderate : Strength.Weak,
     headline: `The ${first.role} was refused (HTTP ${first.status})${list.length > 1 ? `, ${list.length} times` : ''}${expired ? ': its signed address had expired' : ''}`,
     symptom: first.role === RequestRole.Manifest ? 'Playback cannot start.' : 'The player loses this rung; a live stream stops when its buffer runs out.',
@@ -371,7 +398,8 @@ const TIMING_LAYER: Partial<Record<TimingCheck, { layer: Layer; strength: Streng
 
 /** Timing faults BitDog found in the media itself. */
 function mediaTiming(c: Ctx): DiagnosisIncident[] {
-  return [...Map.groupBy(c.session.timing.findings.filter((f) => TIMING_LAYER[f.check]), (f) => f.check)].map(([check, list]) => {
+  // Info findings explain themselves away: BitDog's own reloads, or a gap the viewer caused by seeking.
+  return [...Map.groupBy(c.session.timing.findings.filter((f) => TIMING_LAYER[f.check] && f.severity !== Severity.Info), (f) => f.check)].map(([check, list]) => {
     const { layer, strength, next } = TIMING_LAYER[check]!;
     const limit = check === TimingCheck.SequenceGap ? c.limit(list[0]!.at) : undefined;
     const inMedia = layer === Layer.Origin;
@@ -408,7 +436,7 @@ function appendFailed(c: Ctx): DiagnosisIncident[] {
   const unreadable = c.requests.filter((r) => r.role === RequestRole.Segment && r.tracksError && !r.tracksHidden && Math.abs(r.at - first.at) <= LOOK_BACK_MS);
   const delivery = deliveryClears(c, first.at);
   const video = near.flatMap((r) => r.tracks!.filter((t) => t.kind === TrackKind.Video))[0];
-  out.push(incident(Rule.AppendFailed, 'append', {
+  out.push(afterInjected(c, first.at, incident(Rule.AppendFailed, 'append', {
     severity: Severity.Error, layer: Layer.Player, strength: delivery.length && !unreadable.length ? Strength.Strong : Strength.Moderate,
     headline: `The browser refused media the player appended (${plural(failed.length, 'MSE failure')})${delivery.length ? ', although the downloads were fine' : ''}`,
     symptom: 'Playback stops or the player has to recover: viewers see a freeze or an error.',
@@ -418,7 +446,7 @@ function appendFailed(c: Ctx): DiagnosisIncident[] {
     }] : [])],
     alternatives: [{ layer: Layer.Origin, text: unreadable.length ? 'The segments are damaged: BitDog could not read them either.' : 'The media does not match the type the player declared for the SourceBuffer (codec string, container).' }],
     next: 'Compare the SourceBuffer type with the codecs in the init segment and the playlist\'s CODECS, and open chrome://media-internals for the parser\'s own message.',
-  }));
+  })));
   return out;
 }
 
@@ -427,14 +455,14 @@ function endedWithError(c: Ctx): DiagnosisIncident[] {
   const ended = (c.session.mse?.events ?? []).filter((e) => e.kind === MseEventKind.EndedWithError);
   return [...Map.groupBy(ended, (e) => (/'network'/.test(e.message ?? '') ? 'network' : 'decode'))].map(([reason, list]) => {
     const network = reason === 'network';
-    return incident(network ? Rule.MediaFailed : Rule.DecodeFailed, 'ended', {
+    return afterInjected(c, list[0]!.at, incident(network ? Rule.MediaFailed : Rule.DecodeFailed, 'ended', {
       severity: Severity.Error, layer: network ? Layer.Network : Layer.Player, strength: Strength.Moderate,
       headline: `The player ended the stream with endOfStream('${reason}')${list.length > 1 ? `, ${list.length} times` : ''}: ${network ? 'it gave up waiting for media' : 'it judged the media undecodable'}`,
       symptom: 'Playback stops; the player shows an error or reloads.', supporting: list.slice(0, MAX_EVIDENCE).map(fromMse),
       clearing: network ? [] : deliveryClears(c, list[0]!.at),
       alternatives: [network ? { layer: Layer.Cdn, text: 'The edge failed or answered too slowly for the player.' } : { layer: Layer.Origin, text: 'Media this decoder cannot handle, or damaged segments.' }],
       next: network ? 'Open the failed or slow media requests just before this moment, and the player\'s own retry log.' : 'Read the message in chrome://media-internals and compare the codecs with the SourceBuffer type.',
-    });
+    }));
   });
 }
 
@@ -451,18 +479,18 @@ function decodeFailed(c: Ctx): DiagnosisIncident[] {
   if (!first) {
     const shown = network.length ? network : other;
     if (!shown.length) return [];
-    return [incident(network.length ? Rule.MediaFailed : Rule.DecodeFailed, 'media-log', {
+    return [afterInjected(c, c.time(shown[0]!.firstAt), incident(network.length ? Rule.MediaFailed : Rule.DecodeFailed, 'media-log', {
       severity: Severity.Error, layer: network.length ? Layer.Network : Layer.Player, strength: network.length ? Strength.Moderate : Strength.Weak,
       headline: `Chrome's media log reported ${network.length ? 'a network error in the media pipeline' : 'a media error'}: ${shown[0]!.message.slice(0, 120)}`,
       symptom: 'Playback may stop until the player recovers.', supporting: shown.slice(0, MAX_EVIDENCE).map((i) => fromIncident(c, i)),
       clearing: [], alternatives: network.length ? [{ layer: Layer.Cdn, text: 'The edge failed or answered too slowly.' }] : [{ layer: Layer.Origin, text: 'Something in the media the browser could not handle.' }],
       next: 'Read the full message in chrome://media-internals' + (network.length ? ', then the failed media requests at the same time.' : '.'),
-    })];
+    }))];
   }
   const at = c.time(first.firstAt);
   const appended = mse && mse.appends > 0;
   const delivery = deliveryClears(c, at);
-  return [incident(Rule.DecodeFailed, 'decode', {
+  return [afterInjected(c, at, incident(Rule.DecodeFailed, 'decode', {
     severity: Severity.Error, layer: Layer.Player, strength: appended && delivery.length ? Strength.Strong : Strength.Moderate,
     headline: `The browser's decoder failed${appended ? ' after the media was accepted' : ''}: ${first.message.slice(0, 120)}`,
     symptom: 'A freeze, a gap or a full stop until the player recovers.',
@@ -472,13 +500,16 @@ function decodeFailed(c: Ctx): DiagnosisIncident[] {
     ],
     clearing: delivery, alternatives: [{ layer: Layer.Origin, text: 'Media this decoder cannot handle: a codec profile or level, damaged frames, or a codec change without a new init segment.' }],
     next: 'Read the message in chrome://media-internals, check the codec profile and level against this machine, and try the same segment in another browser.',
-  })];
+  }))];
 }
 
 function licence(c: Ctx): DiagnosisIncident[] {
   const failed = c.player.filter((r) => r.role === RequestRole.Licence && failure(r));
-  const drm = c.session.incidents.filter((i) => i.source === IncidentSource.Drm);
+  // The DRM module's complaints right after a licence fault BitDog injected are its reaction to that test fault.
+  const tests = (c.session.faults?.injected ?? []).filter((f) => f.role === RequestRole.Licence);
+  const drm = c.session.incidents.filter((i) => i.source === IncidentSource.Drm && !tests.some((f) => c.time(i.firstAt) >= f.at && c.time(i.firstAt) <= f.at + LOOK_BACK_MS));
   if (!failed.length && !drm.length) return [];
+  const tested = tests.length ? injectedClears(tests.slice(0, MAX_EVIDENCE).map((f) => fromFault(c, f))) : [];
   const restricted = drm.some((i) => i.message.includes('output-restricted'));
   const refusedByServer = failed.some((r) => r.status === 401 || r.status === 403);
   const noAnswer = failed.some((r) => r.status === undefined);
@@ -491,6 +522,7 @@ function licence(c: Ctx): DiagnosisIncident[] {
     clearing: [
       ...(segmentsOk.length ? [{ layer: Layer.Cdn, text: `Not a CDN issue: ${plural(segmentsOk.length, 'segment')} arrived without errors.`, evidence: segmentsOk.slice(-2).map((r) => fromRequest(c, r, `HTTP ${r.status}`)) }] : []),
       notPlayer('the key exchange failed, so protected media could not be decrypted.'),
+      ...tested,
     ],
     alternatives: [
       ...(refusedByServer ? [{ layer: Layer.Drm, text: 'Entitlement: the account or token is not allowed this content.' }] : []),
@@ -501,7 +533,7 @@ function licence(c: Ctx): DiagnosisIncident[] {
   })];
 }
 
-const StallKind = { OwnLimit: 'own-limit', Failed: 'failed', SlowDelivery: 'slow-delivery', Starved: 'starved', Frozen: 'frozen' } as const;
+const StallKind = { Injected: 'injected', OwnLimit: 'own-limit', Failed: 'failed', SlowDelivery: 'slow-delivery', Starved: 'starved', Frozen: 'frozen' } as const;
 type StallKind = (typeof StallKind)[keyof typeof StallKind];
 
 /** Each rebuffer, explained by the requests behind it or, when there are none, by what happened in the player. */
@@ -509,12 +541,20 @@ function stalls(c: Ctx): DiagnosisIncident[] {
   const qoe = sessionQoe(c.session, c.samples.at(-1)?.at);
   const sorted = c.requests.toSorted((a, b) => a.at - b.at);
   const sampleAt = (at: number) => c.samples.findLast((x) => x.at <= at);
+  const faults = c.session.faults?.injected ?? [];
   const seen = qoe.stalls.map((stall) => {
     const causes = stallCauses(stall, c.requests);
     const cause = causes[0] ? c.requests[causes[0].no - 1] : undefined;
     const buffer = sampleAt(stall.start)?.buffer;
-    const kind: StallKind = cause ? (c.limit(cause.at) ? StallKind.OwnLimit : failure(cause) ? StallKind.Failed : StallKind.SlowDelivery) : buffer !== undefined && buffer > LOW_BUFFER_S ? StallKind.Frozen : StallKind.Starved;
-    return { stall, causes, cause, buffer, kind };
+    // Injected only when the fault is behind this stall: a changed request among its causes, a fault on a cause's role
+    // and rung, or a stalled playlist of the rung that was playing (a playlist is never a cause itself).
+    const causing = causes.map((x) => c.requests[x.no - 1]!);
+    const playing = sorted.findLast((r) => !r.fetchedBy && r.role === RequestRole.Segment && r.at <= stall.start);
+    const fault = faults.find((f) => causing.some((r) => r.injected === f.ruleId && isFaulted(r, f)))
+      ?? faults.findLast((f) => f.at <= stall.end && f.at >= stall.start - LOOK_BACK_MS
+        && (causing.some((r) => r.role === f.role && c.rung(r) === f.rung) || (f.role === RequestRole.Playlist && playing !== undefined && c.rung(playing) === f.rung)));
+    const kind: StallKind = fault ? StallKind.Injected : cause ? (c.limit(cause.at) ? StallKind.OwnLimit : failure(cause) ? StallKind.Failed : StallKind.SlowDelivery) : buffer !== undefined && buffer > LOW_BUFFER_S ? StallKind.Frozen : StallKind.Starved;
+    return { stall, causes, cause, buffer, kind, fault };
   });
   return [...Map.groupBy(seen, (x) => x.kind)].map(([kind, list]) => {
     const first = list[0]!;
@@ -523,6 +563,16 @@ function stalls(c: Ctx): DiagnosisIncident[] {
     const symptom = 'The picture stops and the spinner shows.';
     const base = { severity: Severity.Error, symptom };
     switch (kind) {
+      case StallKind.Injected: {
+        const evidence = list.flatMap((x) => x.fault ?? []).slice(0, MAX_EVIDENCE).map((f) => fromFault(c, f));
+        const longest = Math.max(...list.map((x) => x.stall.end - x.stall.start));
+        return incident(Rule.Stall, kind, {
+          severity: Severity.Warning, symptom, layer: Layer.Player, strength: Strength.Strong,
+          headline: `${what} after a fault BitDog injected on purpose: the player's reaction to a test fault, ${list.some((x) => x.stall.ongoing) ? 'not yet recovered' : `recovered within ${s(longest)}`}`,
+          supporting: [...supporting, ...evidence], clearing: injectedClears(evidence), alternatives: [],
+          next: 'Judge the player\'s recovery in Faults: how long it stalled, its retries, the next good request and any rung switch.',
+        });
+      }
       case StallKind.OwnLimit:
         return incident(Rule.Stall, kind, {
           ...base, layer: Layer.Network, strength: Strength.Strong, headline: `${what} under BitDog's own network limit (${c.limit(first.cause!.at)})`, supporting,
@@ -599,13 +649,24 @@ function framesStopped(c: Ctx): DiagnosisIncident[] {
       next: 'Check chrome://media-internals and chrome://gpu during the freeze; try with hardware decoding off.',
     }));
   }
+  // The counters add up over the element's life: each second's share is the difference from the sample before, and a
+  // second that touches a hidden window is left out. Counters that fall belong to a new element and count from zero.
+  let dropped = 0;
+  let frames = 0;
+  for (const [i, x] of c.samples.entries()) {
+    const before = c.samples[i - 1];
+    const base = before && x.frames >= before.frames && x.dropped >= before.dropped ? before : undefined;
+    if (x.hidden || base?.hidden) continue;
+    dropped += x.dropped - (base?.dropped ?? 0);
+    frames += x.frames - (base?.frames ?? 0);
+  }
   const last = c.samples.at(-1);
-  // The counts add up over the whole session, so time with the window hidden cannot be taken out of them.
-  if (last && !c.samples.some((x) => x.hidden) && last.frames >= MIN_FRAMES && last.dropped / last.frames > DROPPED_SHARE) {
+  if (last && frames >= MIN_FRAMES && dropped / frames > DROPPED_SHARE) {
+    const visible = c.samples.some((x) => x.hidden) ? ' while the window was visible' : '';
     out.push(incident(Rule.DroppedFrames, 'dropped', {
       severity: Severity.Warning, layer: Layer.Player, strength: Strength.Moderate,
-      headline: `${Math.round((last.dropped / last.frames) * 100)}% of frames dropped (${last.dropped.toLocaleString()} of ${last.frames.toLocaleString()})`,
-      symptom: 'Motion looks jerky.', supporting: [{ kind: EvidenceKind.Sample, origin: EvidenceOrigin.Browser, at: last.at, text: `video element: ${last.dropped.toLocaleString()} dropped of ${last.frames.toLocaleString()} at ${last.width}×${last.height}` }],
+      headline: `${Math.round((dropped / frames) * 100)}% of frames dropped${visible} (${dropped.toLocaleString()} of ${frames.toLocaleString()})`,
+      symptom: 'Motion looks jerky.', supporting: [{ kind: EvidenceKind.Sample, origin: EvidenceOrigin.Browser, at: last.at, text: `video element: ${dropped.toLocaleString()} dropped of ${frames.toLocaleString()}${visible}, last at ${last.width}×${last.height}` }],
       clearing: [], alternatives: [{ layer: Layer.Origin, text: 'The rung\'s frame rate or resolution is too heavy for this machine to decode.' }],
       next: 'Watch CPU and GPU load while playing; compare a lower rung.',
     }));
@@ -615,7 +676,7 @@ function framesStopped(c: Ctx): DiagnosisIncident[] {
 
 /** Faults in a rung's media against what the manifest promises: one rung alone points at the ladder or packager. */
 function rendition(c: Ctx): DiagnosisIncident[] {
-  const decoded = c.requests.filter((r) => r.role === RequestRole.Segment && (r.tracks?.length || (r.tracksError && !r.tracksHidden)));
+  const decoded = c.requests.filter((r) => r.role === RequestRole.Segment && !r.injected && (r.tracks?.length || (r.tracksError && !r.tracksHidden)));
   const measured = new Set(decoded.map((r) => c.rung(r)).filter(Boolean));
   const found = decoded.flatMap((r) => findIssues(r, r.documentId ? c.playlists.get(r.documentId)?.variant : undefined).filter((i) => MALFORMED.has(i.name)).map((issue) => ({ issue, r, rung: c.rung(r) })));
   return [...Map.groupBy(found, (x) => x.issue.name)].map(([name, list]) => {
@@ -634,6 +695,41 @@ function rendition(c: Ctx): DiagnosisIncident[] {
       next: only ? `Check the encoder settings of ${rungs.join(', ')} against the other rungs.` : 'Check the encoder ladder settings and how the manifest is generated.',
     });
   });
+}
+
+/** A host moved to another CDN, POP or edge near a rebuffer or before a run of cache MISSes: a correlation on this route, not proof. */
+function edgeSwitch(c: Ctx): DiagnosisIncident[] {
+  const stalls = sessionQoe(c.session, c.samples.at(-1)?.at).stalls;
+  const found = edgeSwitches(c.player, stalls).switches.filter((x) => x.stall || x.missesAfter >= MISS_BURST);
+  const first = found[0];
+  if (!first) return [];
+  const moved = (x: typeof first) => `a move from ${x.kind} ${x.from} to ${x.to} on ${x.host}`;
+  const misses = (x: typeof first) => (x.missesAfter >= MISS_BURST ? `; the next ${plural(x.missesAfter, 'segment')} were cache MISS` : '');
+  const strong = found.some((x) => x.kind !== SwitchKind.Edge && x.stall && x.missesAfter >= MISS_BURST);
+  return [incident(Rule.EdgeSwitch, first.host, {
+    severity: Severity.Warning, layer: Layer.Cdn, strength: strong ? Strength.Moderate : Strength.Weak,
+    headline: `${first.stall ? `The rebuffer at ${s(first.stall.start)} coincided with ${moved(first)}` : `${moved(first)[0]!.toUpperCase()}${moved(first).slice(1)}`}${misses(first)} on this route${found.length > 1 ? ` (${found.length} such moves)` : ''}`,
+    symptom: 'A new edge starts with a cold cache: segments wait for the origin and the buffer can run out.',
+    supporting: found.slice(0, MAX_EVIDENCE).flatMap((x) => [
+      fromRequest(c, c.requests[x.no - 1]!, `answered by ${x.kind} ${x.to}; request #${x.previousNo} was answered by ${x.from}${misses(x)}`),
+      ...(x.stall ? [fromStall(x.stall)] : []),
+    ]),
+    clearing: [], alternatives: [{ layer: Layer.Network, text: 'This machine\'s route changed (a new DNS answer, VPN or network) and the edge followed.' }],
+    next: 'Ask the CDN why this client was moved at that time (edge logs by request id), and compare cache hit ratios on the old and new edge.',
+  })];
+}
+
+/** Whether audio and video timestamps stay together across segments: the container's numbers only. */
+function avTimestamps(c: Ctx): Answer | undefined {
+  const { points, flags } = avOffsets(c.requests, c.rung);
+  if (!points.length) return undefined;
+  const range = (list: typeof points) => `${Math.round(Math.min(...list.map((p) => p.offset)) * 1000)} to ${Math.round(Math.max(...list.map((p) => p.offset)) * 1000)} ms`;
+  const rungs = [...Map.groupBy(points, (p) => p.rung)].map(([rung, list]) => `${rung || 'segments'}: audio minus video ${range(list)} over ${plural(list.length, 'segment')}`);
+  return {
+    question: 'Do audio and video timestamps stay together?',
+    answer: `${AV_LABEL}. ${rungs.join('; ')}. ${flags.length ? flags.map((f) => `${f.rung}: ${f.text}`).join('; ') : 'No jump or steady drift between segments.'}`,
+    evidence: flags.slice(0, MAX_EVIDENCE).map((f) => ({ kind: EvidenceKind.Request, origin: EvidenceOrigin.BitDog, at: f.at, requestNo: f.no, text: `${f.rung}: ${f.text}` })),
+  };
 }
 
 /** Why one segment was slow: waiting, transfer, cache, route. Exported for a request's own view. */
@@ -710,6 +806,7 @@ function checked(c: Ctx): string[] {
   const qoe = sessionQoe(c.session, c.samples.at(-1)?.at);
   const mse = c.session.mse;
   const hidden = c.samples.filter((x) => x.hidden).length;
+  const changed = c.requests.filter((r) => r.injected).length;
   return [
     `${plural(c.player.length, 'player request')}, ${failed ? `${failed} failed` : 'none failed'}.`,
     `${plural(segments.length, 'segment')}: first byte, download speed and cache status per rung.`,
@@ -718,7 +815,22 @@ function checked(c: Ctx): string[] {
     c.samples.length ? `${s(qoe.watchS * 1000)} watched: ${plural(qoe.rebufferCount, 'rebuffer')}, ${(c.samples.at(-1)?.dropped ?? 0).toLocaleString()} frames dropped.` : 'No video element to watch.',
     `${plural(c.session.incidents.length, 'kind')} of failure from the network, video element, Chrome's media log and DRM.`,
     c.session.servers.length ? `Packet capture: round trip and retransmits for ${plural(c.session.servers.length, 'server')}.` : 'No packet capture, so the route itself was not measured.',
-    ...(hidden ? [`${plural(hidden, 'sample')} taken with the capture window hidden: Chrome may stop drawing video then, so the frozen-picture check skipped them and dropped frames were not judged.`] : []),
+    ...(hidden ? [`${plural(hidden, 'sample')} taken with the capture window hidden: Chrome may stop drawing video then, so the frozen-picture and dropped-frame checks left those stretches out.`] : []),
     ...(limited.length ? [`${plural(limited.length, 'request')} under BitDog's own network limit were not counted against the CDN or network.`] : []),
+    ...(changed ? [`${plural(changed, 'request')} changed by BitDog's own fault injection were not counted against the CDN, origin or network.`] : []),
   ];
+}
+
+/** The faults BitDog injected on purpose, so whatever follows them reads as the player's reaction to a test. */
+function injected(c: Ctx): DiagnosisIncident[] {
+  const log = c.session.faults;
+  const rules = log?.rules.filter((r) => r.used > 0) ?? [];
+  if (!log?.injected.length) return [];
+  return [incident(Rule.Injected, 'faults', {
+    severity: Severity.Info, layer: Layer.Player, strength: Strength.Strong,
+    headline: `BitDog injected ${plural(rules.reduce((sum, r) => sum + r.used, 0) || log.injected.length, 'fault')}: ${rules.map(describeFault).join('; ')}`,
+    symptom: 'Test faults, on purpose: what follows them is the player\'s reaction, not a CDN, origin or network fault.',
+    supporting: log.injected.slice(0, MAX_EVIDENCE * 2).map((f) => fromFault(c, f)), clearing: [], alternatives: [],
+    next: 'Judge the player\'s reaction in Faults: retries, the next good request, rung switches and stalls.',
+  })];
 }

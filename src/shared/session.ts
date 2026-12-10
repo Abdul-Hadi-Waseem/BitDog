@@ -1,9 +1,11 @@
 import type { DocumentKind, ThrottleChange, FetchedBy, IncidentSource, InputKind, RequestRole, SESSION_VERSION, SessionStatus } from './constants.ts';
-import type { ServerStats } from './capture.ts';
+import type { Connection, ServerStats } from './capture.ts';
 import type { MediaFacts } from './hls.ts';
 import type { TrackKind } from './tracks.ts';
 import type { PlayerEvent } from './playback.ts';
 import type { Finding, LivePoint } from './timing.ts';
+import type { EmeEvent } from './eme.ts';
+import type { FaultLog } from './faults.ts';
 
 /** One manifest or playlist. Only the raw text is stored; everything shown about it is parsed from that text. */
 export type CapturedDocument = {
@@ -47,6 +49,8 @@ export type Incident = {
   /** For failed requests. `status` is missing when no answer came at all. */
   role?: RequestRole;
   url?: string;
+  /** The Range header of a failed request, for a file cut into segments. */
+  range?: string;
   status?: number;
 };
 
@@ -72,7 +76,7 @@ export type MseEvent = { at: number; kind: MseEventKind; mime?: string; bytes?: 
 export type MseLog = { appends: number; appendedBytes: number; lastAppendAt?: number; events: MseEvent[] };
 
 /** Packet-level numbers, such as round-trip time, need a packet capture. */
-export type PacketCapture = { available: boolean; reason?: string };
+export type PacketCapture = { available: boolean; reason?: string; /** The interface packets are read from. */ interface?: string };
 
 /** A session on disk, as the list of saved sessions shows it. */
 export type SavedSession = Pick<Session, 'id' | 'startedAt' | 'endedAt' | 'status'> & { url: string; documents: number; incidents: number };
@@ -100,9 +104,15 @@ export type Session = {
   playback?: PlayerEvent[];
   /** Media Source Extensions activity on the page. Missing in older sessions and when the page used none. */
   mse?: MseLog;
+  /** Encrypted Media Extensions steps on the page, oldest first. Never a payload. Missing when the page used none. */
+  eme?: EmeEvent[];
+  /** Fault rules set during a page capture and every request BitDog changed with them. */
+  faults?: FaultLog;
   packetCapture: PacketCapture;
   /** Per server, from the packet capture. Empty without one. */
   servers: ServerStats[];
+  /** Connections to the stream's servers, from the packet capture. Missing in older sessions. */
+  connections?: Connection[];
   /** Checks that need several requests, worked out by the engine. */
   timing: { findings: Finding[]; behindLive: LivePoint[] };
   documents: CapturedDocument[];

@@ -4,6 +4,7 @@ import type { SavedSession, Session } from '../shared/session.ts';
 import { Logo } from './Brand.tsx';
 import { OpenStream, BUTTON } from './OpenStream.tsx';
 import { SetupList, useSetup } from './Setup.tsx';
+import { InterfacePicker } from './views/Connections.tsx';
 import { listSaved, openSaved } from './useSession.ts';
 
 const when = (iso: string) => new Date(iso).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short', hour12: false });
@@ -57,7 +58,7 @@ export function Home({ live, onResume, dark, theme }: { live: Session | null; on
           </section>
           <section>
             <h2 className="mb-2 font-semibold">This Mac {missing ? <span className="font-normal text-warn">· {missing} missing</span> : <span className="font-normal text-muted">· ready</span>}</h2>
-            <div className="rounded-lg border border-line p-3"><SetupList state={setup} start={start} /></div>
+            <div className="rounded-lg border border-line p-3"><SetupList state={setup} start={start} /><div className="mt-3 border-t border-line pt-3"><InterfacePicker /></div></div>
           </section>
         </div>
       </div>

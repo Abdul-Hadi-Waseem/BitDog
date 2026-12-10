@@ -1,8 +1,13 @@
+import { lookup } from 'node:dns/promises';
 import type { BrowserContext } from 'playwright-core';
+import { serverAddress } from '../shared/packets.ts';
 import { Limits, Timing } from './config.ts';
 
-/** What came back, and how long it took in milliseconds. `url` is the address that answered. */
-export type Fetched = { url: string; bytes: Uint8Array; status: number; headers: Record<string, string>; firstByte: number; total: number };
+/**
+ * What came back, and how long it took in milliseconds. `url` is the address that answered. `server`: its address, so
+ * packets can be matched; for a direct fetch it is what DNS resolved the host to, not read from the socket.
+ */
+export type Fetched = { url: string; bytes: Uint8Array; status: number; headers: Record<string, string>; firstByte: number; total: number; server?: string };
 /** Reads a playlist or a segment, or only the first `firstBytes` of a file. */
 export type FetchBytes = (url: string, firstBytes?: number) => Promise<Fetched>;
 
@@ -15,6 +20,15 @@ const range = (firstBytes?: number): Record<string, string> => (firstBytes ? { r
 
 /** For a manifest address given directly: no browser, so only the headers the user typed, such as a Referer. */
 export function directFetcher(signal: AbortSignal, headers: Record<string, string> = {}): FetchBytes {
+  // Node's fetch does not tell which address answered, so each host is resolved once, the way the fetch resolves it.
+  const resolved = new Map<string, Promise<string | undefined>>();
+  const serverOf = (url: string) => {
+    const { hostname, port, protocol } = new URL(url);
+    const serverPort = port || (protocol === 'https:' ? '443' : '80');
+    const key = `${hostname} ${serverPort}`;
+    if (!resolved.has(key)) resolved.set(key, lookup(hostname.replace(/^\[(.*)\]$/, '$1')).then(({ address }) => serverAddress(address, serverPort), () => undefined));
+    return resolved.get(key)!;
+  };
   return async (url, firstBytes) => {
     const started = performance.now();
     const response = await fetch(url, { headers: { ...headers, ...range(firstBytes) }, signal: AbortSignal.any([signal, AbortSignal.timeout(Timing.fetchMs)]) }).catch((err: Error) => {
@@ -24,7 +38,7 @@ export function directFetcher(signal: AbortSignal, headers: Record<string, strin
     checkLength(response.headers.get('content-length'));
     const firstByte = performance.now() - started;
     const bytes = checkSize(new Uint8Array(await response.arrayBuffer()));
-    return { url: response.url, bytes, status: response.status, headers: Object.fromEntries(response.headers), firstByte, total: performance.now() - started };
+    return { url: response.url, bytes, status: response.status, headers: Object.fromEntries(response.headers), firstByte, total: performance.now() - started, server: await serverOf(response.url) };
   };
 }
 
@@ -50,7 +64,8 @@ export function playerFetcher(context: BrowserContext, playerUrl: string, player
         checkLength(response.headers()['content-length']);
         const firstByte = performance.now() - started;
         const bytes = checkSize(await response.body());
-        return { url, bytes, status: response.status(), headers: response.headers(), firstByte, total: performance.now() - started };
+        const address = await response.serverAddr();
+        return { url, bytes, status: response.status(), headers: response.headers(), firstByte, total: performance.now() - started, server: address ? serverAddress(address.ipAddress, address.port) : undefined };
       } finally {
         await response.dispose();
       }

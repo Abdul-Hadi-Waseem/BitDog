@@ -11,7 +11,7 @@ const CANCELLED = 'net::ERR_ABORTED';
 export function watchFailures(context: BrowserContext, recorder: Recorder): void {
   const failed = (request: Request, message: string, status?: number) => {
     const role = recorder.roleOf(request.url());
-    if (role) recorder.addIncident({ source: IncidentSource.Network, role, url: request.url(), status, message });
+    if (role) recorder.addIncident({ source: IncidentSource.Network, role, url: request.url(), range: request.headers().range, status, message });
   };
   context.on('response', (response) => {
     if (response.status() >= 400) failed(response.request(), `HTTP ${response.status()} ${response.statusText()}`.trim(), response.status());

@@ -8,7 +8,8 @@ import { TrackKind } from './tracks.ts';
 const TOLERANCE = 0.1;
 const SLOW_FIRST_BYTE_MS = 1000;
 
-export const Severity = { Error: 'error', Warning: 'warning' } as const;
+/** Info: something worth knowing that is no fault, such as BitDog's own injected faults. */
+export const Severity = { Error: 'error', Warning: 'warning', Info: 'info' } as const;
 export type Severity = (typeof Severity)[keyof typeof Severity];
 export type Issue = { name: string; severity: Severity; measured: string; expected: string; meaning: string };
 
@@ -19,6 +20,7 @@ export function limitAt(throttle: ThrottleChange[] | undefined, at: number): str
 }
 
 export const limitNote = (limit: string) => ` while BitDog limited the network to ${limit}`;
+export const INJECTED_NOTE = ' (injected by BitDog)';
 
 /** A finding a slow network alone can cause: under BitDog's own limit it says so and is only a warning. */
 export function underLimit<T extends { severity: Severity; measured: string }>(finding: T, limit: string | undefined): T {
@@ -29,9 +31,11 @@ export function underLimit<T extends { severity: Severity; measured: string }>(f
 export function findIssues(request: StreamRequest, variant: Variant | undefined, throttle?: ThrottleChange[]): Issue[] {
   const { status, error, timing, duration, tracks = [], role } = request;
   const issues: Issue[] = [];
-  const add = (severity: Severity, name: string, measured: string, expected: string, meaning: string) => issues.push({ severity, name, measured, expected, meaning });
+  // BitDog's own fault injection changed this request: whatever it shows is a test fault, only a warning, and says so.
+  const push = (issue: Issue) => issues.push(request.injected ? { ...issue, severity: Severity.Warning, measured: issue.measured + INJECTED_NOTE } : issue);
+  const add = (severity: Severity, name: string, measured: string, expected: string, meaning: string) => push({ severity, name, measured, expected, meaning });
   const limit = limitAt(throttle, request.at);
-  const slow = (severity: Severity, name: string, measured: string, expected: string, meaning: string) => issues.push(underLimit({ severity, name, measured, expected, meaning }, limit));
+  const slow = (severity: Severity, name: string, measured: string, expected: string, meaning: string) => push(underLimit({ severity, name, measured, expected, meaning }, limit));
   const differs = (a: number, b: number) => Math.abs(a - b) > b * TOLERANCE;
 
   if (error === 'net::ERR_ABORTED') return issues;

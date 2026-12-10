@@ -2,6 +2,7 @@ import PQueue from 'p-queue';
 import type { BrowserContext, Request, Response } from 'playwright-core';
 import type { RequestTiming, StreamRequest } from '../shared/capture.ts';
 import { RequestRole } from '../shared/constants.ts';
+import { serverAddress } from '../shared/packets.ts';
 import { readCdn } from './cdn.ts';
 import { hideSecrets } from './headers.ts';
 import { Limits } from './config.ts';
@@ -50,7 +51,7 @@ async function add(request: Request, recorder: Recorder, inits: Map<string, Uint
   };
   if (response) {
     const address = await response.serverAddr();
-    record.server = address ? `${address.ipAddress}:${address.port}` : undefined;
+    record.server = address ? serverAddress(address.ipAddress, address.port) : undefined;
     record.protocol = await response.httpVersion();
     record.bytes = (await request.sizes().catch(() => null))?.responseBodySize;
     if (role === RequestRole.Manifest || role === RequestRole.Playlist) record.text = await readText(response);

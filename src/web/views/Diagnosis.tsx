@@ -17,7 +17,9 @@ type Open = { onOpenRequest: (no: number) => void; onOpen: (section: string) => 
 export function Diagnosis({ session, rows, samples, onOpenRequest, onOpen }: { session: Session; rows: Row[]; samples: PlayerSample[] } & Open) {
   const { incidents, answers, checked } = useMemo(() => diagnose({ session, requests: rows.map((r) => r.request), samples }), [session, rows, samples]);
   const open = { onOpenRequest, onOpen };
-  const suspected = new Map(incidents.toReversed().map((i) => [i.layer, i.severity]));
+  // Notices, such as faults BitDog injected on purpose, never make a layer suspect.
+  const faults = incidents.filter((i) => i.severity !== Severity.Info);
+  const suspected = new Map(faults.toReversed().map((i) => [i.layer, i.severity]));
   const cleared = new Set(incidents.flatMap((i) => i.clearing.map((x) => x.layer)));
   return (
     <section aria-label="Diagnosis" className="select-text">
@@ -29,7 +31,8 @@ export function Diagnosis({ session, rows, samples, onOpenRequest, onOpen }: { s
           return <span key={layer} className={tone}>{severity ? '● suspected' : cleared.has(layer) ? '✓ cleared' : '○ no evidence'} · {LAYER_NAMES[layer]}</span>;
         })}
       </div>
-      {incidents.length ? incidents.map((i) => <Incident key={i.id} incident={i} {...open} />) : (
+      {incidents.map((i) => <Incident key={i.id} incident={i} {...open} />)}
+      {!faults.length && (
         <p className="px-3 py-2"><span className="text-good">✓ No fault found on this route so far.</span> <span className="text-muted">One machine sees one route; other viewers may differ.</span></p>
       )}
       {answers.length > 0 && (
@@ -55,7 +58,7 @@ function Incident({ incident: i, ...open }: { incident: DiagnosisIncident } & Op
   return (
     <article className="border-b border-line px-3 py-2">
       <div className="flex items-baseline gap-2">
-        <h3 className={`font-semibold ${i.severity === Severity.Error ? 'text-error' : 'text-warn'}`}>{i.headline}</h3>
+        <h3 className={`font-semibold ${i.severity === Severity.Error ? 'text-error' : i.severity === Severity.Info ? 'text-info' : 'text-warn'}`}>{i.headline}</h3>
         <span className={`shrink-0 rounded border border-line px-1.5 text-[11px] ${i.strength === Strength.Strong ? 'font-semibold' : 'text-muted'}`}>{STRENGTH_LABEL[i.strength]}</span>
       </div>
       <p className="text-muted">{i.symptom}{Number.isFinite(i.from) && ` · ${seconds(i.from)}${i.to > i.from ? ` to ${seconds(i.to)}` : ''}`}</p>

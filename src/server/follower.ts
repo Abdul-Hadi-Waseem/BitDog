@@ -126,11 +126,11 @@ export class Follower {
       const started = Date.now();
       try {
         const init = media.initUrl ? (await fetchBytes(media.initUrl)).bytes : undefined;
-        const { bytes } = await fetchBytes(segment.url);
+        const { bytes, server } = await fetchBytes(segment.url);
         const tracks = await readSegment(init ? Buffer.concat([init, bytes]) : bytes);
         this.#recorder.addRequest({
           fetchedBy: FetchedBy.BitDog, role: RequestRole.Segment, method: 'GET', url: segment.url, status: 200, at: started - Date.parse(this.#recorder.session.startedAt),
-          documentId: document.id, sequence, duration: segment.duration, bytes: bytes.length, tracks, timing: { total: Date.now() - started },
+          documentId: document.id, sequence, duration: segment.duration, bytes: bytes.length, server, tracks, timing: { total: Date.now() - started },
           cdn: { cache: CacheResult.Unknown }, requestHeaders: {}, responseHeaders: {}, ...this.#recorder.listed(segment.url) && { pdt: this.#recorder.listed(segment.url)!.pdt },
         });
       } catch (err) {
@@ -142,7 +142,7 @@ export class Follower {
   /** Records one of BitDog's own requests as a row, the same way the player's are recorded. */
   #record(url: string, started: number, role: RequestRole, fetched: Fetched, extra: Partial<StreamRequest> = {}): void {
     this.#recorder.addRequest({
-      fetchedBy: FetchedBy.BitDog, role, method: 'GET', url, status: fetched.status, at: started - Date.parse(this.#recorder.session.startedAt), bytes: fetched.bytes.length,
+      fetchedBy: FetchedBy.BitDog, role, method: 'GET', url, status: fetched.status, at: started - Date.parse(this.#recorder.session.startedAt), bytes: fetched.bytes.length, server: fetched.server,
       timing: { firstByte: round(fetched.firstByte), download: round(fetched.total - fetched.firstByte), total: round(fetched.total) },
       cdn: readCdn(fetched.headers), requestHeaders: {}, responseHeaders: hideSecrets(fetched.headers), ...extra,
     });

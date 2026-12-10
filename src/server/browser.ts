@@ -8,6 +8,7 @@ import { CLEAN_PROFILES_FOLDER, Limits, PROFILE_FOLDER, SESSION_COOKIES_FILE, Ti
 import { HLS_JS_MARKER, HLS_JS_NAME, looksLikeManifest, mayBeManifest, readPageFacts, watchMedia, type VideoFacts } from './detect.ts';
 import { playerFetcher } from './fetch.ts';
 import { Follower } from './follower.ts';
+import { faultInjector, type FaultInjector } from './faults.ts';
 import { watchFailures } from './failures.ts';
 import { watchRequests } from './requests.ts';
 import { browserToUse } from './setup.ts';
@@ -23,7 +24,8 @@ const NATIVE_PLAYER = { name: "Chrome's built-in player", evidence: 'the video e
 /** `keepSignedIn` uses the saved profile and its logins; otherwise each capture gets a clean one, deleted after. */
 export type BrowserOptions = { dataDir: string; headless?: boolean; packets?: boolean; keepSignedIn?: boolean };
 /** `throttle` limits the network of every page and out-of-process frame; null lifts the limit. */
-export type PageCapture = { stop: () => Promise<void>; throttle: (limit: Throttle | null) => Promise<void> };
+/** `faults` changes the page's own requests as rules say, for testing how the player recovers. */
+export type PageCapture = { stop: () => Promise<void>; throttle: (limit: Throttle | null) => Promise<void>; faults: FaultInjector };
 /** Bytes per second in a megabit per second. */
 const BYTES_PER_MBIT = 125_000;
 
@@ -38,7 +40,7 @@ export async function capturePage(recorder: Recorder, url: string, { dataDir, he
   });
   const cookies = keepSignedIn ? { file: join(dataDir, SESSION_COOKIES_FILE), site: siteOf(url) } : null;
   try {
-    return { stop: await watchContext(context, recorder, url, cookies, packets, keepSignedIn ? null : profile), throttle: networkThrottle(context) };
+    return { stop: await watchContext(context, recorder, url, cookies, packets, keepSignedIn ? null : profile), throttle: networkThrottle(context), faults: faultInjector(context, recorder) };
   } catch (err) {
     // Chrome would keep the profile locked, and the next start would fail.
     await context.close().catch(() => {});
@@ -88,7 +90,8 @@ async function watchContext(context: BrowserContext, recorder: Recorder, url: st
   context.on('close', () => void stop());
   // Without a listener Playwright answers "no" to every question a page asks; the user should answer.
   context.on('dialog', () => {});
-  const page = context.pages()[0] ?? (await context.newPage());
+  // The packet capture's tshark processes are already running: stopped here without waiting for the context's close event.
+  const page = context.pages()[0] ?? (await context.newPage().catch((err: unknown) => { stopPackets(); throw err; }));
   // On a Mac, Chrome keeps running after its last window closes.
   const watchClose = (p: typeof page) => p.on('close', () => { if (context.pages().length === 0) void stop(); });
   context.pages().forEach(watchClose);
@@ -205,6 +208,7 @@ async function readFacts(context: BrowserContext, recorder: Recorder): Promise<v
     const [mse, media] = [events.filter((e) => e.video === 0), events.filter((e) => e.video !== 0)];
     recorder.addPlayerEvents(media.map((e) => ({ ...e, video: `${seen.key}.${e.video}` })));
     recorder.addMseEvents(mse);
+    recorder.addEmeEvents(mse);
     facts.players.forEach((player) => recorder.addPlayer(player));
     if (facts.sources.some((source) => recorder.has(source))) recorder.addPlayer(NATIVE_PLAYER);
     if (facts.hasVideo) recorder.setDrm(facts.drm);

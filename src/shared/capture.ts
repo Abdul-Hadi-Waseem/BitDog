@@ -72,6 +72,8 @@ export type StreamRequest = {
   facts?: MediaFacts;
   /** The first bytes of the body, base64: enough to inspect, never enough to play. */
   head?: string;
+  /** BitDog's own fault injection changed this request: the id of the rule. Not a CDN, origin or network fault. */
+  injected?: string;
 };
 
 /** The playing video, once a second. */
@@ -113,4 +115,39 @@ export type ServerStats = {
   lost: number;
 };
 
-export type CaptureBatch = { sessionId: string; requests: StreamRequest[]; samples: PlayerSample[] };
+/** One TCP or QUIC connection to a server, from a packet capture. Times are ms since 1970; round trips in ms. */
+export type Connection = {
+  /** Unique within the session. */
+  id: string;
+  /** `ip:port`, the same form as a request's `server`. */
+  local: string;
+  remote: string;
+  /** HTTP/3: packets are encrypted, so round trips and losses cannot be read. */
+  quic: boolean;
+  /** The TLS version the server chose, such as `TLS 1.3`. */
+  tls?: string;
+  /** The server name this Mac asked for. */
+  sni?: string;
+  /** The protocol the server chose when visible, otherwise the first one this Mac offered: TLS 1.3 encrypts the choice. */
+  alpn?: string;
+  start: number;
+  end: number;
+  sent: number;
+  received: number;
+  packets: number;
+  rttMin?: number;
+  rttMedian?: number;
+  rttMax?: number;
+  rttSamples: number;
+  handshakeRtt?: number;
+  retransmits: number;
+  lost: number;
+  duplicateAcks: number;
+  zeroWindows: number;
+  resets: number;
+};
+
+/** A network interface packets can be captured on, as `tshark -D` names it. */
+export type CaptureInterface = { name: string; description?: string };
+
+export type CaptureBatch ={ sessionId: string; requests: StreamRequest[]; samples: PlayerSample[] };

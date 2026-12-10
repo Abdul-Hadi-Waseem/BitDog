@@ -2,6 +2,8 @@ import type { SegmentTrack, StreamRequest } from './capture.ts';
 import { RequestRole, type ThrottleChange } from './constants.ts';
 import { parseMedia, type MediaPlaylist } from './hls.ts';
 import { limitAt, Severity, underLimit } from './issues.ts';
+import { PlayerEventKind } from './playback.ts';
+import type { Session } from './session.ts';
 import { TrackKind } from './tracks.ts';
 
 /** Chromium treats an audio jump longer than this many times the last frame's own length as a break. */
@@ -20,12 +22,20 @@ export type Finding = { check: TimingCheck; severity: Severity; rung: string; me
 /** One playlist load: how far the newest segment was behind the clock. */
 export type LivePoint = { at: number; rung: string; seconds: number };
 
-/** `rungOf` names a playlist by its document id. `startedAt` turns request times into clock times. `throttle` is the session's network limits. */
-export type TimingInput = { requests: StreamRequest[]; rungOf: (documentId: string | undefined) => string; startedAt: number; throttle?: ThrottleChange[] };
+/**
+ * `rungOf` names a playlist by its document id. `startedAt` turns request times into clock times. `throttle` is the
+ * session's network limits. `seeks`: when the viewer seeked, jumps to live included, in ms since the session started.
+ */
+export type TimingInput = { requests: StreamRequest[]; rungOf: (documentId: string | undefined) => string; startedAt: number; throttle?: ThrottleChange[]; seeks?: number[] };
 /** Checks a slow network alone can trip. */
 const NETWORK_BOUND: ReadonlySet<TimingCheck> = new Set([TimingCheck.SequenceGap, TimingCheck.Stalled, TimingCheck.BehindLive]);
 
 const s = (value: number, digits = 3) => `${Number(value.toFixed(digits))} s`;
+
+/** When the viewer seeked, a jump to live included: the input's `seeks`. */
+export function seeksOf(session: Pick<Session, 'playback'>): number[] {
+  return (session.playback ?? []).filter((e) => e.kind === PlayerEventKind.Seeking).map((e) => e.at);
+}
 
 /** Each request's playlist text is parsed once, however often the checks run. */
 const parsed = new WeakMap<StreamRequest, MediaPlaylist>();
@@ -37,13 +47,15 @@ function playlistOf(request: StreamRequest): MediaPlaylist {
 /** Requests whose text was the same as an earlier one's carry no text of their own; the earlier one stands in. */
 function withTexts(requests: StreamRequest[]): StreamRequest[] {
   const byNo = new Map(requests.map((r) => [r.no, r]));
-  return requests.flatMap((r) => (r.text !== undefined ? [r] : r.sameTextAs ? [{ ...byNo.get(r.sameTextAs)!, at: r.at, no: r.no }] : []));
+  return requests.flatMap((r) => (r.text !== undefined ? [r] : r.sameTextAs ? [{ ...byNo.get(r.sameTextAs)!, at: r.at, no: r.no, injected: r.injected }] : []));
 }
 
 export function timingFindings(input: TimingInput): { findings: Finding[]; behindLive: LivePoint[] } {
-  const behindLive = liveDistance(input);
-  const findings = [...segmentChecks(input), ...playlistChecks(input), ...alignment(input), ...farBehind(behindLive, input)];
-  return { findings: findings.map((f) => (NETWORK_BOUND.has(f.check) ? underLimit(f, limitAt(input.throttle, f.at)) : f)), behindLive };
+  // Requests BitDog's own fault injection changed say nothing about the stream; playlistChecks restarts its comparison at them.
+  const clean = { ...input, requests: input.requests.filter((r) => !r.injected) };
+  const behindLive = liveDistance(clean);
+  const findings = [...segmentChecks(clean), ...playlistChecks(input), ...alignment(clean), ...farBehind(behindLive, clean)];
+  return { findings: findings.map((f) => (NETWORK_BOUND.has(f.check) && f.severity !== Severity.Info ? underLimit(f, limitAt(input.throttle, f.at)) : f)), behindLive };
 }
 
 /** Consecutive segments of each rung, compared with each other. */
@@ -91,21 +103,42 @@ function checkJoin(findings: Finding[], rung: string, before: StreamRequest, now
   }
 }
 
-/** Successive loads of the same live playlist by the player. */
-function playlistChecks({ requests, rungOf }: TimingInput): Finding[] {
+/** Why segments that left the window between two reloads are no fault of the stream, if they are not. */
+function gapReason(input: TimingInput, before: { at: number }, load: StreamRequest, target: number): string | undefined {
+  if (load.fetchedBy) return 'BitDog\'s own view of this rung has a gap; not a stream fault';
+  const seek = input.seeks?.find((at) => at >= before.at - target * 1000 && at <= load.at);
+  if (seek !== undefined) return `the viewer seeked or jumped to live at ${s(seek / 1000, 1)}`;
+  // A player on another rung stops reloading this one; coming back later is a rung switch, not a late reload.
+  const between = input.requests.filter((r) => !r.fetchedBy && r.role === RequestRole.Segment && r.at > before.at && r.at < load.at);
+  return between.length && !between.some((r) => r.documentId === load.documentId) ? 'the player was on another rung in between' : undefined;
+}
+
+/** Successive loads of the same live playlist, the player's and BitDog's apart: each reloads on its own schedule. */
+function playlistChecks(input: TimingInput): Finding[] {
+  const { requests, rungOf } = input;
   const findings: Finding[] = [];
-  const loads = Map.groupBy(withTexts(requests.filter((r) => r.role === RequestRole.Playlist && r.status === 200)), (r) => r.documentId);
-  for (const [documentId, list] of loads) {
-    const rung = rungOf(documentId);
+  const loads = Map.groupBy(withTexts(requests.filter((r) => r.role === RequestRole.Playlist && r.status === 200)), (r) => `${r.documentId} ${r.fetchedBy ?? ''}`);
+  for (const list of loads.values()) {
+    const rung = rungOf(list[0]!.documentId);
     let last: { seq: number; at: number; reported: boolean } | undefined;
     for (const load of list) {
+      // A stalled or failed playlist BitDog injected: no gap or stall across it is the stream's.
+      if (load.injected) {
+        last = undefined;
+        continue;
+      }
       const media = playlistOf(load);
       const first = media.segments[0]?.sequence;
       const newest = media.segments.at(-1)?.sequence;
       if (media.endList || first === undefined || newest === undefined) continue;
       const target = media.targetDuration?.value ?? 0;
       if (last && first > last.seq + 1) {
-        findings.push({ check: TimingCheck.SequenceGap, severity: Severity.Error, rung, at: load.at, requestNo: load.no, measured: `${first - last.seq - 1} segments left the window between two reloads`, expected: 'none', meaning: 'The player reloaded too late and never saw these segments, so it has to jump.' });
+        const reason = gapReason(input, last, load, target);
+        const measured = `${first - last.seq - 1} segments left the window between two ${load.fetchedBy ? 'of BitDog\'s own reloads' : 'reloads'}`;
+        findings.push({
+          check: TimingCheck.SequenceGap, severity: reason ? Severity.Info : Severity.Error, rung, at: load.at, requestNo: load.no, measured: reason ? `${measured}: ${reason}` : measured, expected: 'none',
+          meaning: reason ? 'Not counted against the stream, the player or the network.' : 'The player reloaded too late and never saw these segments, so it has to jump.',
+        });
       }
       if (!last || newest > last.seq) last = { seq: newest, at: load.at, reported: false };
       else if (!last.reported && target && load.at - last.at > STALL_TARGETS * target * 1000) {

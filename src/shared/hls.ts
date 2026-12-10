@@ -266,7 +266,7 @@ function readKeys(tags: Tag[]): EncryptionKey[] {
     .filter((key) => key.method !== NO_ENCRYPTION);
 }
 
-function attribute(list: string, name: string): string | undefined {
+export function attribute(list: string, name: string): string | undefined {
   const match = new RegExp(`(?:^|,)\\s*${name}=(?:"([^"]*)"|([^,]*))`).exec(list);
   return match?.[1] ?? match?.[2];
 }

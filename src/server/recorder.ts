@@ -2,20 +2,24 @@ import { randomUUID } from 'node:crypto';
 import { appendFileSync, mkdirSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout } from 'node:timers/promises';
-import type { CaptureBatch, PlayerSample, ServerStats, StreamRequest } from '../shared/capture.ts';
+import type { CaptureBatch, Connection, PlayerSample, ServerStats, StreamRequest } from '../shared/capture.ts';
 import { DocumentKind, FetchedBy, RequestRole, SESSION_VERSION, SessionStatus, type InputKind } from '../shared/constants.ts';
 import { documentKind, mediaFacts, parseMedia, rangeKey } from '../shared/hls.ts';
 import { MseEventKind, type CapturedDocument, type Incident, type PlayerLibrary, type Session } from '../shared/session.ts';
 import { findDocument, groupStreams, rungName } from '../shared/streams.ts';
-import { timingFindings } from '../shared/timing.ts';
+import { seeksOf, timingFindings } from '../shared/timing.ts';
 import { lightRequest, lightSession } from '../shared/wire.ts';
 import type { TrackKind } from '../shared/tracks.ts';
 import { CAPTURE_FILE, DOCUMENTS_FILE, Limits, SESSION_FILE, SESSIONS_FOLDER, Timing } from './config.ts';
 import { isManifestPath, LICENCE_URL, MEDIA_PATH, type PageMediaEvent } from './detect.ts';
 import { PlayerEventKind } from '../shared/playback.ts';
+import { EmeEventKind, type EmeEvent } from '../shared/eme.ts';
+import type { ActiveFault, InjectedFault } from '../shared/faults.ts';
+import { psshSystemIds } from './eme.ts';
 
 const KNOWN_EVENTS: ReadonlySet<string> = new Set(Object.values(PlayerEventKind));
 const MSE_KINDS: ReadonlySet<string> = new Set(Object.values(MseEventKind));
+const EME_KINDS: ReadonlySet<string> = new Set(Object.values(EmeEventKind));
 import { packetCapture } from './packets.ts';
 
 /** Whether packets can be captured, without the path to tshark. */
@@ -45,6 +49,8 @@ export class Recorder {
   #timingTimer: NodeJS.Timeout | undefined;
   /** When each document's text was last written to the documents file. */
   readonly #savedTexts = new Map<string, string>();
+  /** Addresses BitDog has just changed with a fault rule, by rule id, until the request is listed. */
+  readonly #injected = new Map<string, string>();
   #notifyTimer: NodeJS.Timeout | undefined;
   #saveTimer: NodeJS.Timeout | undefined;
 
@@ -64,6 +70,14 @@ export class Recorder {
   get ended(): boolean {
     return this.session.endedAt !== undefined;
   }
+
+  /** The session's own folder, for files written beside it such as the packet capture. */
+  get folder(): string {
+    return this.#dir;
+  }
+
+  /** Every `ip:port` a request of the stream was answered from. */
+  readonly streamServers = new Set<string>();
 
   has(url: string): boolean {
     return findDocument(this.session.documents, url, DocumentKind.HlsMedia) !== undefined;
@@ -150,7 +164,11 @@ export class Recorder {
       this.#changed();
     }
     const facts = text !== undefined && documentKind(text) === DocumentKind.HlsMedia ? mediaFacts(parseMedia(text, request.url)) : request.text === undefined ? undefined : previous?.facts;
-    this.#requests.push({ ...request, text, facts, sameTextAs: text === request.text ? undefined : previous?.no, documentId, no: this.#requests.length + 1 });
+    const key = rangeKey(request.url, request.requestHeaders.range);
+    const injected = this.#injected.get(key);
+    this.#injected.delete(key);
+    if (request.server) this.streamServers.add(request.server);
+    this.#requests.push({ ...request, text, facts, sameTextAs: text === request.text ? undefined : previous?.no, documentId, injected, no: this.#requests.length + 1 });
     this.#captured();
   }
 
@@ -193,6 +211,61 @@ export class Recorder {
     this.#changed();
   }
 
+  /** EME steps from the page. Known kinds and fields only; PSSH init data is reduced to its system IDs here and dropped. */
+  addEmeEvents(events: PageMediaEvent[]): void {
+    const known = events.filter((e) => EME_KINDS.has(e.kind) && Number.isFinite(e.t) && typeof e.eme === 'object');
+    if (this.ended || !known.length) return;
+    const log = (this.session.eme ??= []);
+    const start = Date.parse(this.session.startedAt);
+    const text = (value: unknown) => (typeof value === 'string' ? value.slice(0, Limits.messageChars) : undefined);
+    const num = (value: unknown) => (Number.isFinite(value) ? Number(value) : undefined);
+    const texts = (value: unknown) => (Array.isArray(value) ? value.slice(0, 20).flatMap((v) => text(v) ?? []) : undefined);
+    for (const { t, kind, eme: e = {} } of known) {
+      if (log.length >= Limits.mseEvents) return this.addProblem(`More than ${Limits.mseEvents.toLocaleString()} DRM events. BitDog stopped adding new ones.`);
+      const event: EmeEvent = {
+        at: t - start, kind: kind as EmeEventKind, session: num(e.session), keySystem: text(e.keySystem), robustness: texts(e.robustness), sessionType: text(e.sessionType),
+        initDataType: text(e.initDataType), messageType: text(e.messageType), bytes: num(e.bytes), error: text(e.error), expiration: num(e.expiration),
+        systemIds: typeof e.initData === 'string' ? psshSystemIds(Buffer.from(e.initData, 'base64')) : undefined,
+        keys: Array.isArray(e.keys) ? e.keys.slice(0, 50).flatMap((k) => (/^[0-9a-f]{1,64}$/.test(String(k?.id)) ? [{ id: String(k.id), status: text(k.status) ?? '' }] : [])) : undefined,
+      };
+      log.push(Object.fromEntries(Object.entries(event).filter(([, v]) => v !== undefined)) as EmeEvent);
+    }
+    this.#changed();
+  }
+
+  /** The rung a playlist or a file it lists belongs to; empty when none is known. */
+  rungOf(url: string, range?: string): string {
+    const documentId = this.listed(url, range)?.documentId ?? this.#documentAt(url)?.id;
+    const playlist = documentId ? groupStreams(this.session).flatMap((s) => s.playlists).find((p) => p.document?.id === documentId) : undefined;
+    return playlist ? rungName(playlist) : '';
+  }
+
+  /** The newest text of the playlist at this address, if BitDog has it. */
+  playlistText(url: string): string | undefined {
+    return this.#documentAt(url)?.text;
+  }
+
+  addFaultRule(rule: ActiveFault): void {
+    if (this.ended) return;
+    (this.session.faults ??= { rules: [], injected: [] }).rules.push(rule);
+    this.#changed();
+  }
+
+  /** A rule ran out or was removed: noted on the rule itself. */
+  faultsChanged(): void {
+    this.#changed();
+  }
+
+  /** A request BitDog changed. Its row in the request list is marked when it arrives. */
+  addInjectedFault(fault: InjectedFault): void {
+    if (this.ended) return;
+    const log = (this.session.faults ??= { rules: [], injected: [] });
+    if (log.injected.length < Limits.incidents) log.injected.push(fault);
+    this.#injected.set(rangeKey(fault.url, fault.range), fault.ruleId);
+    if (this.#injected.size > Limits.incidents) this.#injected.delete(this.#injected.keys().next().value!);
+    this.#changed();
+  }
+
   setTracks(document: CapturedDocument, tracks: TrackKind[]): void {
     if (this.ended) return;
     document.tracks = tracks;
@@ -202,6 +275,18 @@ export class Recorder {
   setServers(servers: ServerStats[]): void {
     if (this.ended) return;
     this.session.servers = servers;
+    this.#changed();
+  }
+
+  setConnections(connections: Connection[]): void {
+    if (this.ended) return;
+    this.session.connections = connections;
+    this.#changed();
+  }
+
+  setCaptureInterface(name: string): void {
+    if (this.ended) return;
+    this.session.packetCapture = { ...this.session.packetCapture, interface: name };
     this.#changed();
   }
 
@@ -235,11 +320,11 @@ export class Recorder {
     this.#changed();
   }
 
-  addIncident(incident: Pick<Incident, 'source' | 'message' | 'role' | 'url' | 'status'>): void {
+  addIncident(incident: Pick<Incident, 'source' | 'message' | 'role' | 'url' | 'range' | 'status'>): void {
     if (this.ended) return;
     const now = new Date().toISOString();
     const { incidents } = this.session;
-    const same = incidents.find((i) => i.source === incident.source && i.message === incident.message && i.url === incident.url);
+    const same = incidents.find((i) => i.source === incident.source && i.message === incident.message && i.url === incident.url && i.range === incident.range);
     if (same) Object.assign(same, { count: same.count + 1, lastAt: now });
     else if (incidents.length < Limits.incidents) incidents.push({ ...incident, id: randomUUID(), firstAt: now, lastAt: now, count: 1 });
     else this.addProblem(`More than ${Limits.incidents} different failures. BitDog stopped adding new ones.`);
@@ -317,7 +402,7 @@ export class Recorder {
       this.#timingTimer = undefined;
       const streams = groupStreams(this.session);
       const playlists = new Map(streams.flatMap((s) => s.playlists).flatMap((p) => (p.document ? [[p.document.id, rungName(p)] as const] : [])));
-      const { findings, behindLive } = timingFindings({ requests: this.#requests, rungOf: (id) => (id && playlists.get(id)) || '', startedAt: Date.parse(this.session.startedAt), throttle: this.session.throttle });
+      const { findings, behindLive } = timingFindings({ requests: this.#requests, rungOf: (id) => (id && playlists.get(id)) || '', startedAt: Date.parse(this.session.startedAt), throttle: this.session.throttle, seeks: seeksOf(this.session) });
       this.session.timing = { findings, behindLive: behindLive.slice(-Limits.livePoints) };
       this.#changed();
     }, Timing.checksMs);
