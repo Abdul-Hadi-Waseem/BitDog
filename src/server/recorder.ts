@@ -36,6 +36,9 @@ type Listed = { role: RequestRole; documentId: string; sequence?: number; durati
 export type RecorderEvents = { onChange: () => void; onCapture: (batch: CaptureBatch) => void };
 
 /** Holds one session, tells the dashboard about changes and saves them to the session's own folder. */
+/** The address without its query; a byte range after `#` is kept. */
+const withoutQuery = (key: string) => key.replace(/\?[^#]*/, '');
+
 export class Recorder {
   readonly session: Session;
   readonly #dir: string;
@@ -122,7 +125,8 @@ export class Recorder {
 
   /** `range` is the request's Range header, for playlists that cut one file into segments. */
   listed(url: string, range?: string): Listed | undefined {
-    return this.#listed.get(rangeKey(url, range)) ?? this.#listed.get(url);
+    // Players often add their own query, such as a viewer id, to the addresses a playlist lists.
+    return this.#listed.get(rangeKey(url, range)) ?? this.#listed.get(url) ?? this.#listed.get(rangeKey(withoutQuery(url), range)) ?? this.#listed.get(withoutQuery(url));
   }
 
   /** Lets later requests wait for a manifest that is still being read, since it says what they are. Never for long. */
@@ -390,10 +394,13 @@ export class Recorder {
     if (lowLatency?.preloadHint) this.#remember(lowLatency.preloadHint, { ...partOf, sequence: unfinished?.sequence ?? (segments.at(-1)?.sequence ?? 0) + 1 });
   }
 
+  /** Each address is kept as listed and without its query, so a player's own query still finds it. */
   #remember(key: string, listed: Listed): void {
-    this.#listed.delete(key);
-    this.#listed.set(key, listed);
-    if (this.#listed.size > Limits.listed) this.#listed.delete(this.#listed.keys().next().value!);
+    for (const k of new Set([key, withoutQuery(key)])) {
+      this.#listed.delete(k);
+      this.#listed.set(k, listed);
+    }
+    while (this.#listed.size > Limits.listed) this.#listed.delete(this.#listed.keys().next().value!);
   }
 
   /** The timing checks need every request; they run once in a while, not on every one. */

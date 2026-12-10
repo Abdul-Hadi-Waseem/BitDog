@@ -356,3 +356,14 @@ test('Media Source: aborted appends are not counted, a refused append keeps the 
   assert.match(of(MseEventKind.AppendRefused)[0]?.message ?? '', /InvalidStateError/);
   assert.deepEqual(of(MseEventKind.EndedWithError).map((e) => e.message), ["endOfStream('network')"]);
 });
+
+test('a player that adds its own query to segment addresses still has its segments matched to their rungs', async () => {
+  await open(`${site.origin}/viewer`, complete);
+  await open(`${site.origin}/open/joint.m3u8`, (s) => s.status === SessionStatus.Ended);
+  const folder = readdirSync(join(dataDir, SESSIONS_FOLDER)).toSorted().at(-2)!;
+  const requests = readFileSync(join(dataDir, SESSIONS_FOLDER, folder, CAPTURE_FILE), 'utf8').trim().split('\n').flatMap((line) => (JSON.parse(line) as CaptureBatch).requests);
+  const segments = requests.filter((r) => r.role === RequestRole.Segment && !r.fetchedBy && r.url.includes('viewer=7'));
+  assert.ok(segments.length > 0, 'the player asked with its own query');
+  assert.ok(segments.every((r) => r.documentId && r.sequence !== undefined), JSON.stringify(segments.map((r) => [r.url, r.documentId, r.sequence])));
+  assert.ok(segments.some((r) => r.tracks?.length), 'and they were decoded');
+});

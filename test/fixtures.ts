@@ -196,6 +196,9 @@ export async function startSite(elsewhere = ''): Promise<Site> {
     }
     if (path === '/stall') return send('text/html', page('/hls/stall/master.m3u8'));
     if (/^\/hls\/stall\/seg_\d_2\.m4s$/.test(path)) return void setTimeout(() => send('video/mp4', readFileSync(join(dir, basename(path)))), STALL_DELAY_MS);
+    // A player that adds its own viewer id to every address, as many sites do.
+    if (path === '/viewer') return send('text/html', `<!doctype html><title>fixture</title><video muted autoplay></video><script type="module">
+import Player from '/player.js'; const p = new Player({ xhrSetup: (xhr, url) => xhr.open('GET', url + (url.includes('?') ? '&' : '?') + 'viewer=7') }); p.loadSource('/hls/master.m3u8'); p.attachMedia(document.querySelector('video'));</script>`);
     if (path === '/player.js') return send('text/javascript', readFileSync(HLS_JS));
     const name = path === '/hls/play' ? 'master.m3u8' : basename(path);
     if (path.startsWith('/hls/') && !request.headers.referer) return send('text/plain', 'Forbidden', 403);
