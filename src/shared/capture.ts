@@ -6,8 +6,8 @@ import type { TrackKind } from './tracks.ts';
 export type RequestTiming = { dns?: number; connect?: number; tls?: number; firstByte?: number; download?: number; total?: number };
 
 /** What a response says about the CDN, and the header that says it. */
-/** `asn` and `network`: who announces the server's address. `nameFrom`: an ASN, or 'headers' when only they named it. */
-export type CdnInfo = { name?: string; nameFrom?: string; asn?: number; network?: string; location?: string; locationFrom?: string; cache: CacheResult; cacheFrom?: string };
+/** `name`: the CDN its headers point to. `asn` and `network`: who announces the server's address (offline database). */
+export type CdnInfo = { name?: string; asn?: number; network?: string; location?: string; locationFrom?: string; cache: CacheResult; cacheFrom?: string };
 
 /** One track of one segment, read from the segment itself. Times are in seconds. */
 export type SegmentTrack = {

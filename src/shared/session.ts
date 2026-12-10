@@ -1,3 +1,4 @@
+import type { DeliveryNetwork } from './networks.ts';
 import type { DocumentKind, ThrottleChange, FetchedBy, IncidentSource, InputKind, RequestRole, SESSION_VERSION, SessionStatus } from './constants.ts';
 import type { Connection, ServerStats } from './capture.ts';
 import type { MediaFacts } from './hls.ts';
@@ -101,6 +102,8 @@ export type Session = {
   /** The key systems those keys came from, as the page names them, such as `com.widevine.alpha`. */
   drmSystems: string[];
   incidents: Incident[];
+  /** PeeringDB's entry for each server network (by ASN) seen in this session. Missing when it could not be reached. */
+  networks?: Record<number, DeliveryNetwork>;
   /** Network limits set during a page capture, oldest first. */
   throttle?: ThrottleChange[];
   /** The main video's own events, for startup time, rebuffering and quality switches. Missing in older sessions. */

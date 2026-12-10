@@ -34,7 +34,7 @@ export function requestNodes(row: Row): Node[] {
       ['Download speed', row.mbps && `${row.mbps.toFixed(1)} Mbps`], ['Against real time', row.speed && `${row.speed.toFixed(1)}×`], ['Connection', r.timing.connect === undefined ? 'reused' : 'new'],
     ]),
     ...group('server', 'Server, CDN and cache', [
-      ['Server address', r.server], ['Protocol', r.protocol], ['CDN', cdn.name ? `${cdn.name} (from ${cdn.nameFrom})` : 'not recognised'], ['Network', cdn.asn && `AS${cdn.asn} ${cdn.network ?? ''}`.trim()], ['Location', cdn.location && `${cdn.location} (from ${cdn.locationFrom})`],
+      ['Server address', r.server], ['Protocol', r.protocol], ['CDN', row.cdn || 'not recognised'], ['Network', row.network], ['Location', cdn.location && `${cdn.location} (from ${cdn.locationFrom})`],
       ['Cache', cdn.cacheFrom ? `${cdn.cache} (from ${cdn.cacheFrom})` : 'not stated'], ['Age', r.responseHeaders.age && `${r.responseHeaders.age} s in cache`], ['Cache-Control', r.responseHeaders['cache-control']],
     ]),
     ...group('request', 'Request', [['Address', r.url], ['Method', r.method], ['Status', r.status ?? r.error], ['Type', r.role], ['Rung', row.rung], ['Sequence', r.sequence], ['Size', bytes(r.bytes)], ['Declared duration', r.duration && `${r.duration} s`]]),

@@ -21,6 +21,7 @@ const KNOWN_EVENTS: ReadonlySet<string> = new Set(Object.values(PlayerEventKind)
 const MSE_KINDS: ReadonlySet<string> = new Set(Object.values(MseEventKind));
 const EME_KINDS: ReadonlySet<string> = new Set(Object.values(EmeEventKind));
 import { packetCapture } from './packets.ts';
+import type { NetworkLookup } from './peeringdb.ts';
 
 /** Whether packets can be captured, without the path to tshark. */
 function canCapture() {
@@ -33,7 +34,8 @@ export type FetchedText = { requestedUrl: string; url: string; text: string };
 /** What the playlists say about one address. */
 type Listed = { role: RequestRole; documentId: string; sequence?: number; duration?: number; initUrl?: string | null; encrypted?: boolean; pdt?: number; discontinuity?: boolean };
 
-export type RecorderEvents = { onChange: () => void; onCapture: (batch: CaptureBatch) => void };
+/** `networks` names each server network once it is seen; without it the session keeps only ASNs. */
+export type RecorderEvents = { onChange: () => void; onCapture: (batch: CaptureBatch) => void; networks?: NetworkLookup };
 
 /** Holds one session, tells the dashboard about changes and saves them to the session's own folder. */
 /** The address without its query; a byte range after `#` is kept. */
@@ -47,6 +49,7 @@ export class Recorder {
   readonly #requests: StreamRequest[] = [];
   /** Where each batch with requests starts in the capture file, to read an older request back. */
   readonly #batches: { first: number; offset: number; bytes: number }[] = [];
+  readonly #asked = new Set<number>();
   #fileBytes = 0;
   readonly #samples: PlayerSample[] = [];
   readonly #listed = new Map<string, Listed>();
@@ -198,8 +201,21 @@ export class Recorder {
     const injected = this.#injected.get(key);
     this.#injected.delete(key);
     if (request.server) this.streamServers.add(request.server);
+    this.#nameNetwork(request.cdn.asn);
     this.#requests.push({ ...request, text, facts, sameTextAs: text === request.text ? undefined : previous?.no, documentId, injected, no: (this.#requests.at(-1)?.no ?? 0) + 1 });
     this.#captured();
+  }
+
+  /** Asks for a network's PeeringDB entry the first time one of its servers answers, and keeps it in the session. */
+  #nameNetwork(asn: number | undefined): void {
+    const lookup = this.#events.networks;
+    if (asn === undefined || !lookup || this.#asked.has(asn)) return;
+    this.#asked.add(asn);
+    void lookup.lookup(asn).then((found) => {
+      if (!found) return;
+      (this.session.networks ??= {})[asn] = found;
+      this.#changed();
+    });
   }
 
   /** True once a segment of this playlist at this sequence has been decoded, by the player or by BitDog. */

@@ -11,6 +11,7 @@ import { isManifestPath } from './detect.ts';
 import { directFetcher } from './fetch.ts';
 import { Follower } from './follower.ts';
 import { startPacketCapture } from './packets.ts';
+import { NetworkLookup } from './peeringdb.ts';
 import { Recorder } from './recorder.ts';
 import { loadSaved, type Saved } from './saved.ts';
 
@@ -21,6 +22,7 @@ export type CaptureOptions = { dataDir: string; headless?: boolean; packets?: bo
 /** Runs one capture at a time: the kept Chrome profile can only be open once. */
 export class CaptureEngine {
   readonly #options: CaptureOptions;
+  readonly #networks: NetworkLookup;
   readonly #events: EngineEvents;
   #recorder: Recorder | undefined;
   /** A saved session being looked at instead of a live one. */
@@ -34,6 +36,7 @@ export class CaptureEngine {
 
   constructor(options: CaptureOptions, events: EngineEvents) {
     this.#options = options;
+    this.#networks = new NetworkLookup(options.dataDir);
     this.#events = events;
   }
 
@@ -73,7 +76,7 @@ export class CaptureEngine {
       await this.#stopCurrent();
       this.#viewing = undefined;
       const kind = isManifestPath(url) ? InputKind.Manifest : InputKind.Page;
-      const recorder: Recorder = new Recorder(this.#options.dataDir, url, kind, Object.keys(headers), { onChange: () => this.#events.onSession(recorder.session), onCapture: this.#events.onCapture });
+      const recorder: Recorder = new Recorder(this.#options.dataDir, url, kind, Object.keys(headers), { onChange: () => this.#events.onSession(recorder.session), onCapture: this.#events.onCapture, networks: this.#networks });
       this.#recorder = recorder;
       try {
         if (kind === InputKind.Manifest) this.#stopCapture = await readManifest(recorder, url, signal, headers, this.#options.packets);

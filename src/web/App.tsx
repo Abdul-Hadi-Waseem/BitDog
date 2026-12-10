@@ -88,8 +88,8 @@ export function App() {
   const timing = useMemo(() => session?.timing ?? { findings: [], behindLive: [] }, [session?.timing]);
   const rows = useMemo(() => {
     const byRequest = Map.groupBy(timing.findings.filter((f) => f.requestNo !== undefined), (f) => f.requestNo!);
-    return toRows(requests, streams, new Map([...byRequest].map(([no, list]) => [no, list.map(({ check, ...f }): Issue => ({ ...f, name: check }))])), session?.throttle);
-  }, [requests, streams, timing, session?.throttle]);
+    return toRows(requests, streams, new Map([...byRequest].map(([no, list]) => [no, list.map(({ check, ...f }): Issue => ({ ...f, name: check }))])), session?.throttle, session?.networks);
+  }, [requests, streams, timing, session?.throttle, session?.networks]);
   // A new capture, from Home or from a saved session, opens on its Monitor.
   const [shown, setShown] = useState<string | null>(null);
   if (session && session.id !== shown) {

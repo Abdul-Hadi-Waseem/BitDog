@@ -4,6 +4,7 @@ import { CacheResult, IncidentSource, RequestRole } from './constants.ts';
 import { describeFault, type InjectedFault } from './faults.ts';
 import { rangeKey } from './hls.ts';
 import { findIssues, limitAt, Severity } from './issues.ts';
+import { deliveryName } from './networks.ts';
 import { sessionQoe, stallCauses, type Stall } from './playback.ts';
 import { MseEventKind, type Incident, type MseEvent, type Session } from './session.ts';
 import { groupStreams, rungName, type StreamPlaylist } from './streams.ts';
@@ -183,7 +184,7 @@ function refused(c: Ctx): DiagnosisIncident[] {
   const expiry = Number(EXPIRY.exec(query)?.[1]);
   const expired = expiry && expiry * 1000 < c.start + first.at ? expiry : undefined;
   const earlier = c.player.find((r) => r.documentId && r.documentId === first.documentId && r.status === 200 && r.at < first.at);
-  const by = first.cdn.name ?? first.responseHeaders.server;
+  const by = deliveryName(first, c.session.networks) ?? first.responseHeaders.server;
   const supporting = [
     ...list.slice(0, MAX_EVIDENCE).map((r) => fromRequest(c, r, `HTTP ${r.status}${by ? ` from ${by}` : ''}`)),
     ...(expired ? [fromRequest(c, first, `the address says it expired at ${new Date(expired * 1000).toISOString()}, ${s(c.start + first.at - expired * 1000)} before it was asked for`)] : []),
@@ -265,7 +266,7 @@ function mediaFailed(c: Ctx): DiagnosisIncident[] {
     const next = `Look these requests up in the CDN edge logs${ids.length ? ` (${ids.slice(0, 2).join(', ')})` : ''}, then check origin errors at the same times.`;
     if (group === '5xx') {
       const cachedError = list.some((r) => r.cdn.cache === CacheResult.Hit || Number(r.responseHeaders.age) > 0);
-      const towardOrigin = list.some((r) => r.cdn.cache === CacheResult.Miss || r.status === 502 || r.status === 504) || !list.some((r) => r.cdn.name || r.responseHeaders.via);
+      const towardOrigin = list.some((r) => r.cdn.cache === CacheResult.Miss || r.status === 502 || r.status === 504) || !list.some((r) => deliveryName(r, c.session.networks) || r.responseHeaders.via);
       return incident(Rule.MediaFailed, group, {
         severity: Severity.Error, layer: cachedError || !towardOrigin ? Layer.Cdn : Layer.Origin, strength: list.length >= 3 || hints.length ? Strength.Moderate : Strength.Weak,
         headline: `${what} failed with a server error (HTTP ${[...new Set(list.map((r) => r.status))].join(', ')}) on this route`,

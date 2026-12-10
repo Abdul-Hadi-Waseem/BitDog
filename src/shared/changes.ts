@@ -3,6 +3,7 @@ import { adSegments, CueTag } from './ads.ts';
 import type { StreamRequest } from './capture.ts';
 import { CacheResult, DocumentKind, RequestRole } from './constants.ts';
 import { attribute, documentKind, parseMaster, parseMedia, type Variant } from './hls.ts';
+import { networkLabel } from './networks.ts';
 import type { Stall } from './playback.ts';
 import { TrackKind } from './tracks.ts';
 
@@ -198,7 +199,7 @@ export function edgeSwitches(requests: StreamRequest[], stalls: Stall[]): { swit
   };
   for (const [i, r] of answered.entries()) {
     const host = hostOf(r);
-    const now = { cdn: r.cdn.name, pop: r.cdn.location, ip: ipOf(r) };
+    const now = { cdn: networkLabel(r), pop: r.cdn.location, ip: ipOf(r) };
     const was = last.get(host);
     const otherIp = was?.ip && now.ip && was.ip !== now.ip;
     const edgeMoved = otherIp && was.ip!.includes(':') === now.ip!.includes(':') && holds(i, host, now.ip!);
