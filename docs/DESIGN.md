@@ -13,6 +13,8 @@ dark following macOS. Information first: rows, numbers and charts, never decorat
 - BitDog name and mark.
 - Analyze a stream: address field, header editor, Open stream.
 - Recent sessions: when, address, length, health dot with failure and flag counts; one click reopens.
+- Keep me signed in (owner, 10 Dec 2026): off by default, so each page opens in a clean Chrome profile that is
+  deleted afterwards; on, pages open in the saved BitDog profile with its logins. Remembered between launches.
 - Setup checklist inline, with the install buttons, so a new user sees what is missing at once.
 - While a capture runs, a card leads back to it.
 

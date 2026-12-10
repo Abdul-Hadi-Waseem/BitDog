@@ -1,25 +1,60 @@
 @import 'tailwindcss';
 @plugin 'tailwindcss-react-aria-components';
 
-/* A quiet working surface. Colour is spent only on what kind of row it is and on problems. */
+/* Brand: near-black shell, one green for brand, live, selected and focus; healthy is teal with a ✓. */
 :root {
   color-scheme: light dark;
-  --app: light-dark(#ffffff, #1e1f22);
-  --bar: light-dark(#f4f4f5, #27282c);
-  --line: light-dark(#dcdde0, #3a3c41);
-  --text: light-dark(#1c1d1f, #e4e5e7);
-  --muted: light-dark(#62656b, #9b9ea5);
-  --accent: light-dark(#0a66d0, #5aa2f7);
-  --select: light-dark(#cfe3fb, #234468);
-  --error: light-dark(#b3261e, #ff8a80);
-  --error-row: light-dark(#fde7e5, #45262a);
-  --warn: light-dark(#8a5a00, #f0bd5e);
-  --warn-row: light-dark(#fdf3dc, #3d3422);
-  --good: light-dark(#1a7f37, #56d364);
-  --mark: light-dark(#fff0a8, #5b4d16);
-  --row-manifest: light-dark(#e8effa, #26303f);
-  --row-audio: light-dark(#f2edf9, #302b3a);
+  --app: light-dark(#ffffff, #0b0f12);
+  --bar: light-dark(#f4f5f7, #11161a);
+  --surface-raised: light-dark(#ffffff, #151b20);            /* NEW: cards, diagnosis panel, popovers */
+  --line: light-dark(#dde0e4, #232b32);
+  --line-strong: light-dark(#c5cad0, #33404a);               /* NEW: split-pane separators at rest */
+  --text: light-dark(#15191c, #e6eaed);                      /* 17.7:1 / 15.9:1 */
+  --muted: light-dark(#5b636c, #8f99a3);                     /* 6.1:1 / 6.6:1 on --app */
+  --accent: light-dark(#08803e, #35e676);                    /* brand green; 5.0:1 on white, 11.7:1 on dark */
+  --accent-soft: light-dark(#e3f5ea, #12261b);               /* NEW: selected sidebar item */
+  --accent-ink: light-dark(#ffffff, #06120a);                /* NEW: text on a solid --accent */
+  --select: light-dark(#e6edf4, #1a242c);                    /* selected row: neutral lift + 2px green edge */
+  --row-hover: light-dark(#f3f5f7, #131a1f);                 /* NEW */
+  --error: light-dark(#b3261e, #ff7a72);
+  --error-row: light-dark(#fde7e5, #2a1517);
+  --warn: light-dark(#8a5a00, #f2b84b);
+  --warn-row: light-dark(#fdf3dc, #2a2212);
+  --good: light-dark(#0b7a80, #4fd0c6);                      /* teal, not brand green */
+  --info: light-dark(#2f6fc0, #7cb4ff);                      /* NEW: neutral facts, chart lines */
+  --mark: light-dark(#fff0a8, #4a3f12);
+  --row-manifest: light-dark(#eaf0f8, #121d29);
+  --row-audio: light-dark(#f2edf9, #1d1828);
+  --link-underline: light-dark(#b7bdc4, #46525c);            /* NEW: evidence affordance */
+  --font-mono: ui-monospace, 'SF Mono', SFMono-Regular, Menlo, monospace;  /* NEW: numbers in grids and metrics */
 }
+:root[data-theme='dark'] { color-scheme: dark; }
+:root[data-theme='light'] { color-scheme: light; }
+/* Graphite: the macOS-neutral dark, for people who find near-black too contrasty. */
+:root[data-theme='graphite'] {
+  color-scheme: dark;
+  --app: #1c1e21; --bar: #232629; --surface-raised: #2a2d31; --line: #363a3f; --line-strong: #4a5057;
+  --text: #e5e7e9; --muted: #a0a6ad; --accent-soft: #1f3327; --select: #2f353b; --row-hover: #24272b;
+  --error-row: #3b2224; --warn-row: #36301f; --row-manifest: #22293a; --row-audio: #2b2635;
+}
+
+/* Numbers: every network measurement in a grid cell or metric uses the mono face. */
+.num, .ag-right-aligned-cell { font-family: var(--font-mono); font-size: 11.5px; letter-spacing: -0.01em; }
+
+/* Evidence affordance: anything that opens its evidence. */
+.evidence { cursor: pointer; text-decoration: underline dotted var(--link-underline); text-underline-offset: 3px; }
+.evidence:hover { text-decoration: underline solid var(--accent); }
+
+/* Resizable panes (react-resizable-panels Separator). 1 px line, 7 px hit area, green while dragged. */
+.split { position: relative; background: var(--line); flex: 0 0 1px; }
+.split::after { content: ''; position: absolute; inset: -3px; }
+.split:hover, .split[data-separator='hover'] { background: var(--line-strong); }
+.split[data-separator='active'], .split:focus-visible { background: var(--accent); }
+
+/* The single animation in the app: the live-capture dot. */
+@keyframes live-pulse { 0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 55%, transparent); } 70%, 100% { box-shadow: 0 0 0 6px transparent; } }
+.live-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); animation: live-pulse 1.6s ease-out infinite; }
+@media (prefers-reduced-motion: reduce) { .live-dot { animation: none; } }
 
 @theme inline {
   --color-app: var(--app);
@@ -32,9 +67,14 @@
   --color-error: var(--error);
   --color-warn: var(--warn);
   --color-good: var(--good);
+  --color-info: var(--info);
+  --color-raised: var(--surface-raised);
+  --color-line-strong: var(--line-strong);
+  --color-accent-soft: var(--accent-soft);
+  --color-accent-ink: var(--accent-ink);
   --color-mark: var(--mark);
   --font-sans: -apple-system, system-ui, sans-serif;
-  --font-mono: ui-monospace, Menlo, monospace;
+  --font-mono: ui-monospace, 'SF Mono', SFMono-Regular, Menlo, monospace;
 }
 
 html, body, #root { height: 100%; }
@@ -50,3 +90,6 @@ body { background: var(--app); color: var(--text); font: 12px/1.4 var(--font-san
 .row-warning { background: var(--warn-row); }
 .row-error { background: var(--error-row); color: var(--error); }
 .row-aborted { color: var(--muted); }
+
+/* The selected row keeps a thin green edge, so selection never reads as a health colour. */
+.ag-row-selected::before { content: ''; position: absolute; inset: 0 auto 0 0; width: 2px; background: var(--accent); }

@@ -96,7 +96,7 @@ export function Segments({ rows, findings }: { rows: Row[]; findings: Finding[] 
             </div>
           </div>
         </Panel>
-        <Separator className="h-1 bg-line hover:bg-accent" />
+        <Separator className="split" />
         <Panel defaultSize="60%" minSize="15%">{selected ? <Selected key={selected.no} row={selected} /> : <p className="p-3 text-muted">Select a segment to see its timing, headers, tracks and keyframes. Hover for a summary.</p>}</Panel>
       </Group>
     </div>

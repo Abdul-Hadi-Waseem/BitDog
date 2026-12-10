@@ -1,7 +1,8 @@
 import type { ColDef, GridApi } from 'ag-grid-community';
 import { AgGridReact } from 'ag-grid-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Input, SearchField, ToggleButton } from 'react-aria-components';
+import { Columns3 } from 'lucide-react';
+import { Button, Input, Menu, MenuItem, MenuTrigger, Popover, SearchField, ToggleButton, type Selection } from 'react-aria-components';
 import { Group, Panel, Separator } from 'react-resizable-panels';
 import type { StreamRequest } from '../../shared/capture.ts';
 import { cmcdNote } from '../../shared/cmcd.ts';
@@ -41,6 +42,18 @@ const COLUMNS: ColDef<Row>[] = [
   { field: 'cmcd', headerName: 'CMCD', width: 90, headerTooltip: 'Common Media Client Data the player sent: its session id, or yes.' },
   { field: 'file', headerName: 'File', minWidth: 180, flex: 1 },
 ];
+/** Columns the user hid, kept between launches. */
+const HIDDEN_KEY = 'bitdog.requests.hidden';
+const readHidden = (): Set<string> => {
+  try {
+    const stored: unknown = JSON.parse(localStorage.getItem(HIDDEN_KEY) ?? '[]');
+    return new Set(Array.isArray(stored) ? stored.filter((x) => typeof x === 'string') : []);
+  } catch {
+    // A damaged value: every column shows again.
+    return new Set();
+  }
+};
+
 /** Rows per page: a long session holds tens of thousands. */
 const PAGE_SIZE = 1000;
 const DEFAULT_COLUMN: ColDef<Row> = { sortable: true, resizable: true, suppressHeaderMenuButton: true };
@@ -49,6 +62,13 @@ const DEFAULT_COLUMN: ColDef<Row> = { sortable: true, resizable: true, suppressH
 export function Requests({ rows, pageOpened, packets }: { rows: Row[]; pageOpened: boolean; packets: PacketCapture }) {
   const [query, setQuery] = useState('');
   const [follow, setFollow] = useState(true);
+  const [hidden, setHidden] = useState(readHidden);
+  const columns = useMemo(() => COLUMNS.map((c) => ({ ...c, hide: hidden.has(c.field!) })), [hidden]);
+  const choose = (keys: Selection) => {
+    const next = new Set(keys === 'all' ? [] : COLUMNS.map((c) => c.field!).filter((f) => !keys.has(f)));
+    localStorage.setItem(HIDDEN_KEY, JSON.stringify([...next]));
+    setHidden(next);
+  };
   const [selectedNo, setSelectedNo] = useState<number | null>(null);
   const grid = useRef<GridApi<Row>>(null);
   const { shown, error } = useMemo(() => {
@@ -74,12 +94,20 @@ export function Requests({ rows, pageOpened, packets }: { rows: Row[]; pageOpene
           <Input spellCheck="false" placeholder={FILTER_HINT} className={`w-full rounded border px-2 py-0.5 font-mono select-text placeholder:text-muted ${error ? 'border-error' : query ? 'border-accent' : 'border-line'}`} />
         </SearchField>
         <span className="text-muted">{error ? 'Not a complete filter yet' : query ? `${shown.length.toLocaleString()} of ${rows.length.toLocaleString()}` : ''}</span>
+        <MenuTrigger>
+          <Button className="flex items-center gap-1 rounded border border-line px-2 py-0.5 hover:bg-raised"><Columns3 size={13} aria-hidden />Columns</Button>
+          <Popover className="max-h-96 overflow-auto rounded border border-line bg-raised p-1 shadow-lg">
+            <Menu aria-label="Columns shown" selectionMode="multiple" selectedKeys={COLUMNS.map((c) => c.field!).filter((f) => !hidden.has(f))} onSelectionChange={choose} className="outline-none">
+              {COLUMNS.map((c) => <MenuItem key={c.field} id={c.field} className="flex items-center gap-2 rounded px-2 py-0.5 outline-none focus:bg-select"><span className="w-3 text-accent">{hidden.has(c.field!) ? '' : '✓'}</span>{c.headerName}</MenuItem>)}
+            </Menu>
+          </Popover>
+        </MenuTrigger>
         <ToggleButton isSelected={follow} onChange={setFollow} className="rounded border border-line px-2 py-0.5 selected:bg-select">Follow newest</ToggleButton>
       </div>
       <Group orientation="vertical" className="min-h-0 flex-1">
         <Panel defaultSize="55%" minSize="15%">
           <AgGridReact<Row>
-            theme={GRID_THEME} rowData={shown} columnDefs={COLUMNS} defaultColDef={DEFAULT_COLUMN} getRowId={({ data }) => String(data.no)} getRowClass={({ data }) => data && rowClass(data)}
+            theme={GRID_THEME} rowData={shown} columnDefs={columns} defaultColDef={DEFAULT_COLUMN} getRowId={({ data }) => String(data.no)} getRowClass={({ data }) => data && rowClass(data)}
             rowSelection={{ mode: 'singleRow', checkboxes: false, enableClickSelection: true }} animateRows={false} suppressCellFocus={false}
             pagination paginationPageSize={PAGE_SIZE} paginationPageSizeSelector={[PAGE_SIZE, PAGE_SIZE * 5]}
             onGridReady={({ api }) => { grid.current = api; }}
@@ -92,7 +120,7 @@ export function Requests({ rows, pageOpened, packets }: { rows: Row[]; pageOpene
             }}
           />
         </Panel>
-        <Separator className="h-1 bg-line hover:bg-accent" />
+        <Separator className="split" />
         <Panel defaultSize="45%" minSize="15%">{selected ? <Selected key={selected.no} row={selected} /> : <p className="p-3 text-muted">Select a request to see its timing, connection, headers and what is inside it.</p>}</Panel>
       </Group>
     </div>
@@ -123,7 +151,7 @@ export function Selected({ row }: { row: Row }) {
   return (
     <Group orientation="horizontal" className="h-full">
       <Panel minSize="25%"><DetailTree nodes={nodes} onSelectLine={setLine} /></Panel>
-      <Separator className="w-1 bg-line hover:bg-accent" />
+      <Separator className="split" />
       <Panel minSize="25%">{text || head ? <RawText text={text} head={head} line={line} /> : <p className="p-3 text-muted">{full ? 'The body of this response was not kept.' : 'Loading…'}</p>}</Panel>
     </Group>
   );

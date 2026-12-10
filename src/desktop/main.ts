@@ -1,8 +1,8 @@
-import { app, BrowserWindow, dialog } from 'electron';
+import { app, BrowserWindow, dialog, Menu } from 'electron';
 import { DATA_DIR } from '../server/config.ts';
 import { startServer, type RunningServer } from '../server/server.ts';
 
-const WINDOW = { width: 1360, height: 880, minWidth: 960, minHeight: 600, backgroundColor: '#100e24', titleBarStyle: 'hiddenInset' } as const;
+const WINDOW = { width: 1360, height: 880, minWidth: 960, minHeight: 600, backgroundColor: '#0b0f12', titleBarStyle: 'hiddenInset' } as const;
 
 let server: RunningServer | undefined;
 
@@ -14,8 +14,24 @@ function openWindow(url: string): void {
   void window.loadURL(url);
 }
 
+/**
+ * Electron's standard menus, except View: its Actual Size takes ⌘0, which opens Failures. Copy and paste come from
+ * the Edit menu, so it has to stay. Reload and the developer tools only in development.
+ */
+function setMenu(): void {
+  Menu.setApplicationMenu(Menu.buildFromTemplate([
+    { role: 'appMenu' }, { role: 'editMenu' },
+    { label: 'View', submenu: [
+      ...(app.isPackaged ? [] : [{ role: 'reload' }, { role: 'toggleDevTools' }, { type: 'separator' }] as const),
+      { role: 'zoomIn' }, { role: 'zoomOut' }, { type: 'separator' }, { role: 'togglefullscreen' },
+    ] },
+    { role: 'windowMenu' },
+  ]));
+}
+
 async function start(): Promise<void> {
   await app.whenReady();
+  setMenu();
   server = await startServer({ dataDir: DATA_DIR });
   openWindow(server.url);
   app.on('second-instance', () => BrowserWindow.getAllWindows()[0]?.focus());

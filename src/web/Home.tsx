@@ -1,7 +1,7 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { Button } from 'react-aria-components';
 import type { SavedSession, Session } from '../shared/session.ts';
-import { Mark } from './Brand.tsx';
+import { Logo } from './Brand.tsx';
 import { OpenStream, BUTTON } from './OpenStream.tsx';
 import { SetupList, useSetup } from './Setup.tsx';
 import { listSaved, openSaved } from './useSession.ts';
@@ -13,7 +13,8 @@ const length = ({ startedAt, endedAt }: SavedSession) => {
 };
 
 /** What BitDog opens on: start a capture, go back to an earlier one, and see what this Mac still needs. */
-export function Home({ live, onResume }: { live: Session | null; onResume: () => void }) {
+/** `theme` is the appearance switch, shown in the corner. */
+export function Home({ live, onResume, dark, theme }: { live: Session | null; onResume: () => void; dark: boolean; theme: ReactNode }) {
   const [saved, setSaved] = useState<SavedSession[]>([]);
   const [setup, start] = useSetup();
   useEffect(() => void listSaved().then(setSaved), [live?.id, live?.status]);
@@ -21,7 +22,10 @@ export function Home({ live, onResume }: { live: Session | null; onResume: () =>
   return (
     <main className="h-full overflow-auto">
       <div className="mx-auto max-w-5xl px-8 py-10">
-        <div className="flex items-center gap-3"><Mark size={36} /><div><h1 className="text-2xl font-semibold">BitDog</h1><p className="text-muted">See what a live stream is really doing: every request, every segment, every failure.</p></div></div>
+        <div className="flex items-start justify-between gap-6">
+          <div><h1 className="sr-only">BitDog</h1><Logo dark={dark} height={64} /><p className="mt-2 text-muted">See what a live stream is really doing: every request, every segment, every failure, and why.</p></div>
+          <div className="w-56">{theme}</div>
+        </div>
         <section className="mt-8 rounded-lg border border-line bg-bar p-4">
           <h2 className="mb-2 font-semibold">Analyze a stream</h2>
           <OpenStream large />

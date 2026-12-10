@@ -14,11 +14,12 @@ import { drmAnswer, Protection } from '../src/shared/drm.ts';
 import type { CaptureBatch } from '../src/shared/capture.ts';
 import { parseMedia } from '../src/shared/hls.ts';
 import { PlayerEventKind, qoeOf, stallCauses } from '../src/shared/playback.ts';
-import type { SavedSession, Session } from '../src/shared/session.ts';
+import { MseEventKind, type SavedSession, type Session } from '../src/shared/session.ts';
+import { diagnose, Layer, Rule } from '../src/shared/diagnosis.ts';
 import { groupStreams } from '../src/shared/streams.ts';
 import { timingFindings, TimingCheck } from '../src/shared/timing.ts';
 import { TrackKind } from '../src/shared/tracks.ts';
-import { PDT_SHIFT_S, startSite, type Site } from './fixtures.ts';
+import { MSE_TYPE, PDT_SHIFT_S, startSite, type Site } from './fixtures.ts';
 
 const WAIT_MS = 30_000;
 let site: Site;
@@ -44,12 +45,12 @@ after(async () => {
   rmSync(dataDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); // Chrome writes to its profile a moment longer
 });
 
-const post = (url: string, headers: Record<string, string> = {}) =>
-  fetch(bitdog.url + Api.session, { method: 'POST', body: JSON.stringify({ url }), headers: { 'content-type': 'application/json', ...headers } });
+const post = (url: string, headers: Record<string, string> = {}, options: { keepSignedIn?: boolean } = {}) =>
+  fetch(bitdog.url + Api.session, { method: 'POST', body: JSON.stringify({ url, ...options }), headers: { 'content-type': 'application/json', ...headers } });
 
 /** Opens a URL the way the dashboard does and follows the live updates until `ready`. */
-async function open(url: string, ready: (session: Session) => boolean): Promise<Session> {
-  assert.equal((await post(url)).status, 202);
+async function open(url: string, ready: (session: Session) => boolean, options: { keepSignedIn?: boolean } = {}): Promise<Session> {
+  assert.equal((await post(url, {}, options)).status, 202);
   const events = await fetch(bitdog.url + Api.events, { headers: { accept: 'text/event-stream' }, signal: AbortSignal.timeout(WAIT_MS) });
   let text = '';
   let last: Session | null = null;
@@ -108,13 +109,23 @@ test('stopping saves the session to its own folder', async () => {
   assert.equal(saved.documents.length, 4);
 });
 
-test('a login survives a restart', async () => {
-  await open(`${site.origin}/login`, (s) => s.status === SessionStatus.Recording);
+test('with Keep me signed in, a login survives a restart', async () => {
+  const signedIn = { keepSignedIn: true };
+  await open(`${site.origin}/login`, (s) => s.status === SessionStatus.Recording, signedIn);
   await new Promise((resolve) => setTimeout(resolve, 1500));
-  assert.ok(complete(await open(`${site.origin}/private`, complete)), 'and the next address opened');
+  assert.ok(complete(await open(`${site.origin}/private`, complete, signedIn)), 'and the next address opened');
   await bitdog.close();
   bitdog = await startServer({ dataDir, headless: true, packets: false });
-  assert.ok(complete(await open(`${site.origin}/private`, complete)));
+  assert.ok(complete(await open(`${site.origin}/private`, complete, signedIn)));
+});
+
+test('without it, every page opens in a clean profile that keeps no login', async () => {
+  const privateCookie = () => site.seen.filter((r) => r.url === '/private').at(-1)?.headers.cookie ?? '';
+  await open(`${site.origin}/login`, (s) => s.status === SessionStatus.Recording);
+  await new Promise((resolve) => setTimeout(resolve, 1500));
+  await open(`${site.origin}/private`, (s) => s.status === SessionStatus.Recording);
+  await new Promise((resolve) => setTimeout(resolve, 1500));
+  assert.doesNotMatch(privateCookie(), /user=1/);
 });
 
 test('reads a manifest address without a browser', async () => {
@@ -319,4 +330,29 @@ test('throttle: limits the page network, notes when, and refuses without a page'
   const [slow, fast] = changes;
   const during = savedRequests().filter((r) => !r.fetchedBy && r.at > slow!.at && r.at < fast!.at - 1000 && r.timing.firstByte !== undefined); // A request in flight when the limit lifts finishes early.
   assert.ok(during.length > 0 && during.every((r) => r.timing.firstByte! >= THROTTLE_PRESETS[ThrottlePreset.Slow3g].limit!.latencyMs * 0.9), JSON.stringify(during.map((r) => [r.url, r.timing])));
+});
+
+test('records a Media Source append the browser refuses, and diagnoses it as player and browser with healthy downloads', async () => {
+  const appendError = (s: Session) => Boolean(s.mse?.events.some((e) => e.kind === MseEventKind.AppendError));
+  const live = await open(`${site.origin}/mse`, appendError);
+  await fetch(bitdog.url + Api.session, { method: 'DELETE' });
+  const failed = live.mse!.events.find((e) => e.kind === MseEventKind.AppendError)!;
+  assert.equal(failed.mime, MSE_TYPE);
+  assert.ok(failed.bytes! > 1000, JSON.stringify(failed));
+  const requests = savedRequests();
+  assert.ok(requests.some((r) => r.role === RequestRole.Segment && r.status === 200));
+  const [found] = diagnose({ session: savedSession(), requests, samples: [] }).incidents.filter((i) => i.rule === Rule.AppendFailed);
+  assert.equal(found?.layer, Layer.Player);
+  assert.ok(found.clearing.some((x) => x.layer === Layer.Cdn), JSON.stringify(found));
+});
+
+test('Media Source: aborted appends are not counted, a refused append keeps the one in flight, a throwing endOfStream is not recorded', async () => {
+  const ended = (s: Session) => Boolean(s.mse?.events.some((e) => e.kind === MseEventKind.EndedWithError));
+  const { mse } = await open(`${site.origin}/mse-edges`, ended);
+  await fetch(bitdog.url + Api.session, { method: 'DELETE' });
+  const of = (kind: MseEventKind) => mse!.events.filter((e) => e.kind === kind);
+  assert.equal(mse!.appends, 2, JSON.stringify(mse));
+  assert.equal(of(MseEventKind.Aborted).length, 2);
+  assert.match(of(MseEventKind.AppendRefused)[0]?.message ?? '', /InvalidStateError/);
+  assert.deepEqual(of(MseEventKind.EndedWithError).map((e) => e.message), ["endOfStream('network')"]);
 });

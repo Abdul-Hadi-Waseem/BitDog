@@ -64,7 +64,7 @@ export function Ladder({ streams, rows }: { streams: Stream[]; rows: Row[] }) {
             onRowClicked={({ data }) => data && select(data.id)}
           />
         </Panel>
-        <Separator className="h-1 bg-line hover:bg-accent" />
+        <Separator className="split" />
         <Panel defaultSize="55%" minSize="15%" className="flex flex-col">
           <div className="flex items-baseline gap-3 border-b border-line bg-bar px-3 py-1">
             <ToggleButton isSelected={selected === stream.root} onChange={() => select(stream.root.id)} className="rounded px-2 selected:bg-select">Manifest</ToggleButton>
@@ -85,7 +85,7 @@ function Decoded({ document, line, onSelectLine }: { document: CapturedDocument;
   return (
     <Group orientation="horizontal" className="min-h-0 flex-1">
       <Panel minSize="25%"><DetailTree nodes={playlistNodes(text, document.url)} onSelectLine={onSelectLine} /></Panel>
-      <Separator className="w-1 bg-line hover:bg-accent" />
+      <Separator className="split" />
       <Panel minSize="25%"><RawText text={text} line={line} /></Panel>
     </Group>
   );

@@ -148,3 +148,18 @@ test('reads each playlist load once for the Ads view, across tab switches', asyn
   assert.equal(new Set(read).size, read.length, 'no load is fetched twice');
   assert.deepEqual(errors, []);
 });
+
+test('applies the stored theme before the app runs, and survives a damaged column setting', async () => {
+  await page.evaluate(() => { localStorage.setItem('bitdog.theme', 'light'); localStorage.setItem('bitdog.requests.hidden', '{"no":1}'); });
+  // Without the app's own script, only the early theme script can set it.
+  await page.route('**/assets/*.js', (route) => route.abort());
+  await page.reload();
+  assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), 'light');
+  await page.unroute('**/assets/*.js');
+  await page.reload();
+  // The session the earlier tests opened shows again on reload.
+  await page.getByRole('tab', { name: /^Requests/ }).click();
+  await page.getByRole('gridcell', { name: 'segment', exact: true }).first().waitFor();
+  await page.evaluate(() => { localStorage.removeItem('bitdog.theme'); localStorage.removeItem('bitdog.requests.hidden'); });
+  assert.deepEqual(errors, []);
+});

@@ -53,8 +53,8 @@ export function useFetched<T>(path: string | null): T | undefined {
 }
 
 /** Returns what went wrong, or null. */
-export async function openUrl(url: string, headers: Record<string, string> = {}): Promise<string | null> {
-  return send({ method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ url, headers }) });
+export async function openUrl(url: string, headers: Record<string, string> = {}, keepSignedIn = false): Promise<string | null> {
+  return send({ method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ url, headers, keepSignedIn }) });
 }
 
 export async function openSaved(id: string): Promise<string | null> {

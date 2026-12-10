@@ -6,6 +6,8 @@ export const DATA_DIR = process.env.BITDOG_DATA_DIR ?? join(homedir(), 'Library'
 export const SESSIONS_FOLDER = 'sessions';
 export const PROFILE_FOLDER = 'chrome-profile';
 export const SESSION_COOKIES_FILE = 'session-cookies.json';
+/** Clean Chrome profiles, one per capture; emptied when the next capture starts, as Chrome writes a little after it exits. */
+export const CLEAN_PROFILES_FOLDER = 'clean-profiles';
 /** Requests and player samples, one batch per line. */
 export const CAPTURE_FILE = 'capture.jsonl';
 /** The texts of media playlists, appended each time one changes. */
@@ -40,6 +42,8 @@ export const Limits = {
   textBytes: 64 * 1024,
   segmentBytes: 64 * 1024 * 1024,
   incidents: 500,
+  /** Media Source Extensions failures kept per session; successful appends are only counted. */
+  mseEvents: 2000,
   messageChars: 500,
   redirects: 10,
   /** Segments BitDog fetches at once when it follows a stream without a player. */

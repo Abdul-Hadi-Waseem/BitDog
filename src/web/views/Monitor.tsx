@@ -9,6 +9,8 @@ import { Severity } from '../../shared/issues.ts';
 import { sessionQoe } from '../../shared/playback.ts';
 import type { Session } from '../../shared/session.ts';
 import type { Row } from '../rows.ts';
+import { Diagnosis } from './Diagnosis.tsx';
+import { Selected } from './Requests.tsx';
 
 /** One colour per rung, the same in every chart. */
 const RUNG_COLOURS = ['#2563eb', '#16a34a', '#d97706', '#9333ea', '#dc2626', '#0891b2', '#65a30d', '#db2777'];
@@ -20,7 +22,7 @@ type Line = { label: string; colour: string; points: Map<number, number>; dash?:
 type Tone = 'good' | 'warn' | 'bad';
 const TONE: Readonly<Record<Tone, string>> = { good: 'border-accent', warn: 'border-warn', bad: 'border-error' };
 
-/** Is the stream healthy, and since when not? Every chart shares one time axis; each line is a rung. */
+/** What is wrong and why, first; then is it healthy, and since when not? Every chart shares one time axis; each line is a rung. */
 export function Monitor({ session, rows, samples, onOpen }: { session: Session; rows: Row[]; samples: PlayerSample[]; onOpen: (section: string) => void }) {
   const segments = useMemo(() => rows.filter((r) => r.type === RequestRole.Segment && !r.audio && typeof r.status === 'number'), [rows]);
   const rungs = useMemo(() => [...new Set(segments.map((r) => r.rung))].filter(Boolean).toSorted((a, b) => parseInt(b) - parseInt(a)), [segments]);
@@ -31,6 +33,8 @@ export function Monitor({ session, rows, samples, onOpen }: { session: Session; 
   const slow = rows.filter((r) => r.issues.some((i) => i.name === 'Slower than real time')).length;
   const ladder = rows.filter((r) => r.issues.some((i) => /declared|differs|keyframe/i.test(i.name))).length;
   const qoe = useMemo(() => sessionQoe(session, samples.at(-1)?.at), [session, samples]);
+  const [openNo, setOpenNo] = useState<number | null>(null);
+  const open = openNo === null ? undefined : rows[openNo - 1];
   const stalled = qoe.rebufferCount;
   const dropped = samples.at(-1)?.dropped ?? 0;
   const tiles: { title: string; tone: Tone; value: string; detail: string; section: string }[] = [
@@ -56,18 +60,27 @@ export function Monitor({ session, rows, samples, onOpen }: { session: Session; 
 
   return (
     <div className="grid h-full grid-cols-[1fr_20rem] overflow-hidden">
-      <div className="overflow-auto p-3">
-        <div className="grid grid-cols-5 gap-2">
-          {tiles.map((t) => (
-            <Button key={t.title} onPress={() => onOpen(t.section)} className={`rounded-lg border-l-4 bg-bar p-2.5 text-left hover:bg-select ${TONE[t.tone]}`}>
-              <p className="text-muted">{t.title}</p>
-              <p className={`text-base font-semibold ${t.tone === 'bad' ? 'text-error' : t.tone === 'warn' ? 'text-warn' : ''}`}>{t.value}</p>
-              <p className="truncate text-[11px] text-muted">{t.detail}</p>
-            </Button>
-          ))}
+      <div className="overflow-auto">
+        <Diagnosis session={session} rows={rows} samples={samples} onOpenRequest={setOpenNo} onOpen={onOpen} />
+        {open && (
+          <div className="h-80 border-b border-line">
+            <div className="flex justify-end border-b border-line bg-bar px-2"><Button onPress={() => setOpenNo(null)} className="text-muted hover:text-text">Close request #{open.no}</Button></div>
+            <div className="h-[calc(100%-1.5rem)]"><Selected key={open.no} row={open} /></div>
+          </div>
+        )}
+        <div className="p-3">
+          <div className="grid grid-cols-5 gap-2">
+            {tiles.map((t) => (
+              <Button key={t.title} onPress={() => onOpen(t.section)} className={`rounded-lg border-l-4 bg-bar p-2.5 text-left hover:bg-select ${TONE[t.tone]}`}>
+                <p className="text-muted">{t.title}</p>
+                <p className={`text-base font-semibold ${t.tone === 'bad' ? 'text-error' : t.tone === 'warn' ? 'text-warn' : ''}`}>{t.value}</p>
+                <p className="truncate text-[11px] text-muted">{t.detail}</p>
+              </Button>
+            ))}
+          </div>
+          {rungs.length > 0 && <ul className="mt-3 flex flex-wrap gap-x-4 gap-y-1">{rungs.map((rung) => <li key={rung} className="flex items-center gap-1.5"><span className="h-0.5 w-4" style={{ background: colour(rung) }} />{rung}</li>)}</ul>}
+          <div className="mt-2 grid grid-cols-2 gap-x-4">{charts.map((c) => <Chart key={c.title} {...c} />)}</div>
         </div>
-        {rungs.length > 0 && <ul className="mt-3 flex flex-wrap gap-x-4 gap-y-1">{rungs.map((rung) => <li key={rung} className="flex items-center gap-1.5"><span className="h-0.5 w-4" style={{ background: colour(rung) }} />{rung}</li>)}</ul>}
-        <div className="mt-2 grid grid-cols-2 gap-x-4">{charts.map((c) => <Chart key={c.title} {...c} />)}</div>
       </div>
       <aside className="flex flex-col border-l border-line">
         <h2 className="border-b border-line bg-bar px-3 py-1.5 font-semibold">Latest problems</h2>

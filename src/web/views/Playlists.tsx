@@ -70,7 +70,7 @@ export function Playlists({ rows, startedAt }: { rows: Row[]; startedAt: number 
             pagination paginationPageSize={1000} paginationPageSizeSelector={false} onRowClicked={({ data }) => data && setSelectedNo(data.no)}
           />
         </Panel>
-        <Separator className="h-1 bg-line hover:bg-accent" />
+        <Separator className="split" />
         <Panel defaultSize="45%" minSize="15%">{selected ? <Selected key={selected.no} row={selected} /> : <p className="p-3 text-muted">Select a load to see the playlist text it returned and its headers.</p>}</Panel>
       </Group>
     </div>

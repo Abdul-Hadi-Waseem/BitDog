@@ -1,9 +1,10 @@
 import { readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { getDomain } from 'tldts';
 import { join } from 'node:path';
 import { chromium, type BrowserContext, type CDPSession, type Frame, type Page, type Response } from 'playwright-core';
 import { FetchedBy, type Throttle } from '../shared/constants.ts';
-import { Limits, PROFILE_FOLDER, SESSION_COOKIES_FILE, Timing } from './config.ts';
+import { CLEAN_PROFILES_FOLDER, Limits, PROFILE_FOLDER, SESSION_COOKIES_FILE, Timing } from './config.ts';
 import { HLS_JS_MARKER, HLS_JS_NAME, looksLikeManifest, mayBeManifest, readPageFacts, watchMedia, type VideoFacts } from './detect.ts';
 import { playerFetcher } from './fetch.ts';
 import { Follower } from './follower.ts';
@@ -19,31 +20,52 @@ import type { Recorder } from './recorder.ts';
 const HARMLESS_NAVIGATION = /ERR_ABORTED|Download is starting|interrupted by another navigation|ERR_CERT|Timeout/;
 const NATIVE_PLAYER = { name: "Chrome's built-in player", evidence: 'the video element loads the playlist itself' };
 
-export type BrowserOptions = { dataDir: string; headless?: boolean; packets?: boolean };
+/** `keepSignedIn` uses the saved profile and its logins; otherwise each capture gets a clean one, deleted after. */
+export type BrowserOptions = { dataDir: string; headless?: boolean; packets?: boolean; keepSignedIn?: boolean };
 /** `throttle` limits the network of every page and out-of-process frame; null lifts the limit. */
 export type PageCapture = { stop: () => Promise<void>; throttle: (limit: Throttle | null) => Promise<void> };
 /** Bytes per second in a megabit per second. */
 const BYTES_PER_MBIT = 125_000;
 
 /** Opens the page in the user's Chrome and records until `stop` is called or the window is closed. */
-export async function capturePage(recorder: Recorder, url: string, { dataDir, headless = false, packets }: BrowserOptions): Promise<PageCapture> {
+export async function capturePage(recorder: Recorder, url: string, { dataDir, headless = false, packets, keepSignedIn = false }: BrowserOptions): Promise<PageCapture> {
   const browser = browserToUse();
   if (!browser) throw new Error(NO_BROWSER);
-  const context = await chromium.launchPersistentContext(join(dataDir, PROFILE_FOLDER), {
-    ...browser, headless, viewport: null, args: ['--autoplay-policy=no-user-gesture-required'],
+  const profile = keepSignedIn ? join(dataDir, PROFILE_FOLDER) : await cleanProfile(join(dataDir, CLEAN_PROFILES_FOLDER));
+  const context = await chromium.launchPersistentContext(profile, {
+    // The background switches keep video decoding and timers running while the window is covered or minimised.
+    ...browser, headless, viewport: null, args: ['--autoplay-policy=no-user-gesture-required', '--disable-backgrounding-occluded-windows', '--disable-renderer-backgrounding', '--disable-background-timer-throttling'],
   });
+  const cookies = keepSignedIn ? { file: join(dataDir, SESSION_COOKIES_FILE), site: siteOf(url) } : null;
   try {
-    return { stop: await watchContext(context, recorder, url, dataDir, packets), throttle: networkThrottle(context) };
+    return { stop: await watchContext(context, recorder, url, cookies, packets, keepSignedIn ? null : profile), throttle: networkThrottle(context) };
   } catch (err) {
     // Chrome would keep the profile locked, and the next start would fail.
     await context.close().catch(() => {});
+    if (!keepSignedIn) await removeProfile(profile);
     throw err;
   }
 }
 
-async function watchContext(context: BrowserContext, recorder: Recorder, url: string, dataDir: string, packets?: boolean): Promise<() => Promise<void>> {
-  const cookies = { file: join(dataDir, SESSION_COOKIES_FILE), site: siteOf(url) };
-  await restoreSessionCookies(context, cookies.file);
+/** A new empty profile. Earlier ones go first: one capture runs at a time, so none is in use. */
+async function cleanProfile(folder: string): Promise<string> {
+  await removeProfile(folder);
+  await mkdir(folder, { recursive: true, mode: 0o700 });
+  return mkdtemp(join(folder, 'p-'));
+}
+
+/** Clean profiles a crash or a forced quit left behind; the saved profile is never touched. */
+export const removeCleanProfiles = (dataDir: string) => removeProfile(join(dataDir, CLEAN_PROFILES_FOLDER));
+
+/** A clean profile leaves nothing behind: no cookies, cache or logins for the next capture to inherit. */
+const removeProfile = (profile: string) => rm(profile, { recursive: true, force: true, maxRetries: 5 }).catch(() => {});
+
+/**
+ * `cookies` is null for a clean profile: session cookies are then neither restored nor kept. `cleanProfile` is
+ * deleted once Chrome has exited, whether the capture was stopped or its window closed.
+ */
+async function watchContext(context: BrowserContext, recorder: Recorder, url: string, cookies: { file: string; site: string } | null, packets?: boolean, cleanProfile: string | null = null): Promise<() => Promise<void>> {
+  if (cookies) await restoreSessionCookies(context, cookies.file);
   await context.addInitScript(watchMedia);
   watchFailures(context, recorder);
   watchRequests(context, recorder);
@@ -51,15 +73,16 @@ async function watchContext(context: BrowserContext, recorder: Recorder, url: st
   const follower = new Follower(recorder);
   const timers = [
     setInterval(() => void readFacts(context, recorder), Timing.pageFactsMs),
-    setInterval(() => void keepSessionCookies(context, cookies), Timing.cookiesMs),
+    ...(cookies ? [setInterval(() => void keepSessionCookies(context, cookies), Timing.cookiesMs)] : []),
   ];
   let stopped: Promise<void> | undefined;
   const stop = () => (stopped ??= (async () => {
     timers.forEach(clearInterval);
     stopPackets();
     follower.stop();
-    await keepSessionCookies(context, cookies);
+    if (cookies) await keepSessionCookies(context, cookies);
     await context.close().catch(() => {});
+    if (cleanProfile) await removeProfile(cleanProfile);
     recorder.end();
   })());
   context.on('close', () => void stop());
@@ -178,7 +201,10 @@ async function readFacts(context: BrowserContext, recorder: Recorder): Promise<v
     // Reads can overlap when a page is slow, so each event is taken once, by its number.
     const events = facts.events.filter((e) => e.seq > seen.seq);
     seen.seq = Math.max(seen.seq, ...events.map((e) => e.seq));
-    recorder.addPlayerEvents(events.map((e) => ({ ...e, video: `${seen.key}.${e.video}` })));
+    // Media Source Extensions events share the list; they belong to no single video element.
+    const [mse, media] = [events.filter((e) => e.video === 0), events.filter((e) => e.video !== 0)];
+    recorder.addPlayerEvents(media.map((e) => ({ ...e, video: `${seen.key}.${e.video}` })));
+    recorder.addMseEvents(mse);
     facts.players.forEach((player) => recorder.addPlayer(player));
     if (facts.sources.some((source) => recorder.has(source))) recorder.addPlayer(NATIVE_PLAYER);
     if (facts.hasVideo) recorder.setDrm(facts.drm);

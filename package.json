@@ -29,11 +29,14 @@
     "fastify": "^5.12.8",
     "hls-parser": "^0.16.2",
     "http-cache-semantics": "^4.3.0",
+    "lucide-react": "^1.87.0",
     "mediabunny": "^1.66.5",
     "p-queue": "^10.0.0",
     "playwright-core": "^1.65.1",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
+    "react-error-boundary": "^6.1.6",
+    "react-hotkeys-hook": "^5.4.0",
     "scte35": "^0.7.0",
     "tldts": "^7.6.4"
   },
@@ -78,7 +81,8 @@
       "target": [
         "dmg",
         "zip"
-      ]
+      ],
+      "icon": "build/icon.icns"
     }
   }
 }

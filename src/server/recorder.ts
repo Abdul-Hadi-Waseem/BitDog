@@ -5,7 +5,7 @@ import { setTimeout } from 'node:timers/promises';
 import type { CaptureBatch, PlayerSample, ServerStats, StreamRequest } from '../shared/capture.ts';
 import { DocumentKind, FetchedBy, RequestRole, SESSION_VERSION, SessionStatus, type InputKind } from '../shared/constants.ts';
 import { documentKind, mediaFacts, parseMedia, rangeKey } from '../shared/hls.ts';
-import type { CapturedDocument, Incident, PlayerLibrary, Session } from '../shared/session.ts';
+import { MseEventKind, type CapturedDocument, type Incident, type PlayerLibrary, type Session } from '../shared/session.ts';
 import { findDocument, groupStreams, rungName } from '../shared/streams.ts';
 import { timingFindings } from '../shared/timing.ts';
 import { lightRequest, lightSession } from '../shared/wire.ts';
@@ -15,6 +15,7 @@ import { isManifestPath, LICENCE_URL, MEDIA_PATH, type PageMediaEvent } from './
 import { PlayerEventKind } from '../shared/playback.ts';
 
 const KNOWN_EVENTS: ReadonlySet<string> = new Set(Object.values(PlayerEventKind));
+const MSE_KINDS: ReadonlySet<string> = new Set(Object.values(MseEventKind));
 import { packetCapture } from './packets.ts';
 
 /** Whether packets can be captured, without the path to tshark. */
@@ -173,6 +174,22 @@ export class Recorder {
     if (playback.length + known.length > Limits.playerEvents) return this.addProblem(`More than ${Limits.playerEvents.toLocaleString()} video events. BitDog stopped adding new ones, so the viewer-experience numbers end here.`);
     const start = Date.parse(this.session.startedAt);
     playback.push(...known.map((e) => ({ at: e.t - start, video: e.video, kind: e.kind as PlayerEventKind, position: e.position, height: Number(e.height) || 0 })));
+    this.#changed();
+  }
+
+  /** Media Source Extensions events from the page: successful appends are counted, the rest kept. Known kinds only. */
+  addMseEvents(events: PageMediaEvent[]): void {
+    const known = events.filter((e) => MSE_KINDS.has(e.kind) && Number.isFinite(e.t));
+    if (this.ended || !known.length) return;
+    const start = Date.parse(this.session.startedAt);
+    const log = (this.session.mse ??= { appends: 0, appendedBytes: 0, events: [] });
+    const size = (e: PageMediaEvent) => (Number.isFinite(e.bytes) ? Number(e.bytes) : undefined);
+    const text = (value: unknown) => (typeof value === 'string' ? value.slice(0, Limits.messageChars) : undefined);
+    for (const e of known) {
+      const at = e.t - start;
+      if (e.kind === MseEventKind.Appended) Object.assign(log, { appends: log.appends + 1, appendedBytes: log.appendedBytes + (size(e) ?? 0), lastAppendAt: at });
+      else if (log.events.length < Limits.mseEvents) log.events.push({ at, kind: e.kind as MseEventKind, mime: text(e.mime), bytes: size(e), message: text(e.message) });
+    }
     this.#changed();
   }
 

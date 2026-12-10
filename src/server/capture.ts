@@ -58,8 +58,11 @@ export class CaptureEngine {
     return this.session?.documents.find((d) => d.id === id)?.text;
   }
 
-  /** `headers` are sent with every request BitDog makes for a manifest address, for CDNs that check them. */
-  start(url: string, headers: Record<string, string> = {}): Promise<void> {
+  /**
+   * `headers` are sent with every request BitDog makes for a manifest address, for CDNs that check them.
+   * `keepSignedIn` opens a page in the saved profile with its logins, instead of a clean one.
+   */
+  start(url: string, headers: Record<string, string> = {}, keepSignedIn = false): Promise<void> {
     this.#abort.abort();
     const { signal } = (this.#abort = new AbortController());
     return this.#queue.add(async () => {
@@ -70,7 +73,7 @@ export class CaptureEngine {
       this.#recorder = recorder;
       try {
         if (kind === InputKind.Manifest) this.#stopCapture = await readManifest(recorder, url, signal, headers, this.#options.packets);
-        else ({ stop: this.#stopCapture, throttle: this.#throttle } = await capturePage(recorder, url, this.#options));
+        else ({ stop: this.#stopCapture, throttle: this.#throttle } = await capturePage(recorder, url, { ...this.#options, keepSignedIn }));
       } catch (err) {
         recorder.end(signal.aborted ? undefined : explain(err as Error));
       }

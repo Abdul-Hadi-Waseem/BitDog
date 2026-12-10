@@ -85,6 +85,16 @@ export type PlayerSample = {
   paused: boolean;
   dropped: number;
   frames: number;
+  /** HTMLMediaElement readyState (0 nothing … 4 enough data) and networkState (0 empty … 3 no source). Missing in older sessions. */
+  readyState?: number;
+  networkState?: number;
+  /** The end of the seekable range: the live edge the player could jump to, in the same seconds as `position`. */
+  seekableEnd?: number;
+  /** The element's size on screen in device pixels: players often cap the rung at it. */
+  shownWidth?: number;
+  shownHeight?: number;
+  /** The page was hidden (window minimised or covered, tab in the background): Chrome may stop drawing video then. */
+  hidden?: boolean;
 };
 
 /** One server, from a packet capture. Round-trip times are in milliseconds; missing when nothing was measured. */

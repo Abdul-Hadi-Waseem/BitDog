@@ -50,6 +50,27 @@ export type Incident = {
   status?: number;
 };
 
+/** What the page's Media Source Extensions did, watched in the browser itself whatever player the page uses. */
+export const MseEventKind = {
+  /** The browser could not parse or decode what was appended (the SourceBuffer's own error event). */
+  AppendError: 'append-error',
+  /** appendBuffer threw, such as QuotaExceededError or InvalidStateError. */
+  AppendRefused: 'append-refused',
+  RemoveRefused: 'remove-refused',
+  /** The player cut an append short: normal on seeks and rung switches. */
+  Aborted: 'abort',
+  /** The player ended the stream with an error: endOfStream('decode') or ('network'). */
+  EndedWithError: 'end-error',
+  SourceClosed: 'source-close',
+  /** A successful append: counted, not stored one by one. */
+  Appended: 'appended',
+} as const;
+export type MseEventKind = (typeof MseEventKind)[keyof typeof MseEventKind];
+/** `at`: ms since the session started. `mime`: the SourceBuffer's type. `bytes`: what the failing append carried. */
+export type MseEvent = { at: number; kind: MseEventKind; mime?: string; bytes?: number; message?: string };
+/** Successful appends are counted; everything else is kept as it happened. */
+export type MseLog = { appends: number; appendedBytes: number; lastAppendAt?: number; events: MseEvent[] };
+
 /** Packet-level numbers, such as round-trip time, need a packet capture. */
 export type PacketCapture = { available: boolean; reason?: string };
 
@@ -77,6 +98,8 @@ export type Session = {
   throttle?: ThrottleChange[];
   /** The main video's own events, for startup time, rebuffering and quality switches. Missing in older sessions. */
   playback?: PlayerEvent[];
+  /** Media Source Extensions activity on the page. Missing in older sessions and when the page used none. */
+  mse?: MseLog;
   packetCapture: PacketCapture;
   /** Per server, from the packet capture. Empty without one. */
   servers: ServerStats[];

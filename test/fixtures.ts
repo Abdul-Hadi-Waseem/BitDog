@@ -95,6 +95,34 @@ await fetch('/hls/master.m3u8');`);
 /** Long enough to empty the two segments buffered before it, short of hls.js giving up on the request. */
 export const STALL_DELAY_MS = 8000;
 
+/** The type the /mse page declares for its SourceBuffer. */
+export const MSE_TYPE = 'video/mp4; codecs="avc1.42c01e"';
+
+/** Downloads a good segment, then appends it to Media Source Extensions without its init segment, which the browser refuses. */
+const MSE = script(`await fetch('/hls/master.m3u8');
+const video = document.querySelector('video'); const source = new MediaSource(); video.src = URL.createObjectURL(source);
+await new Promise((resolve) => source.addEventListener('sourceopen', resolve, { once: true }));
+const buffer = source.addSourceBuffer('${MSE_TYPE}');
+buffer.appendBuffer(await (await fetch('/hls/seg_0_1.m4s')).arrayBuffer());`);
+
+/**
+ * Media Source Extensions edge cases: an append refused while another is in flight, two appends cut short by abort(),
+ * then endOfStream('network') and a second endOfStream that throws because the stream already ended.
+ */
+const MSE_EDGES = script(`const video = document.querySelector('video'); const source = new MediaSource(); video.src = URL.createObjectURL(source);
+await new Promise((resolve) => source.addEventListener('sourceopen', resolve, { once: true }));
+const buffer = source.addSourceBuffer('${MSE_TYPE}');
+const [init, media] = await Promise.all(['/hls/init_0.mp4', '/hls/seg_0_1.m4s'].map(async (url) => (await fetch(url)).arrayBuffer()));
+const done = () => new Promise((resolve) => buffer.addEventListener('updateend', resolve, { once: true }));
+buffer.appendBuffer(init);
+try { buffer.appendBuffer(media); } catch {}
+await done();
+buffer.appendBuffer(media);
+await done();
+for (let i = 0; i < 2; i++) { buffer.appendBuffer(media); buffer.abort(); await new Promise((resolve) => setTimeout(resolve, 50)); }
+source.endOfStream('network');
+try { source.endOfStream('decode'); } catch {}`);
+
 export type Site = { origin: string; seen: IncomingMessage[]; close: () => void };
 
 /**
@@ -131,6 +159,8 @@ export async function startSite(elsewhere = ''): Promise<Site> {
     if (path === '/hls/broken/seg_1_1.m4s') return send('video/mp4', Buffer.alloc(20_000, 7));
     if (path === '/rotating') return send('text/html', ROTATING);
     if (path === '/clearkey') return send('text/html', CLEARKEY);
+    if (path === '/mse') return send('text/html', MSE);
+    if (path === '/mse-edges') return send('text/html', MSE_EDGES);
     if (path === '/slow.m3u8') return undefined;
     if (path === '/feed') return send('text/html', `${page('/hls/master.m3u8')}<script>fetch('/events'); fetch('/static/third-party-licenses.txt'); fetch('/hls/master.m3u8', { headers: { 'x-axdrm-message': 'secret' } });</script>`);
     if (path === '/events') return response.writeHead(200, { 'content-type': 'text/event-stream' }).write('data: hello\n\n');

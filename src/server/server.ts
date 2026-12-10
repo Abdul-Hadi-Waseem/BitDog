@@ -7,6 +7,7 @@ import type { CaptureBatch } from '../shared/capture.ts';
 import type { Session } from '../shared/session.ts';
 import { lightSession } from '../shared/wire.ts';
 import { HEADER_NAME } from '../shared/headers.ts';
+import { removeCleanProfiles } from './browser.ts';
 import { CaptureEngine, normaliseUrl, type CaptureOptions } from './capture.ts';
 import { Limits, LOOPBACK, LOOPBACK_NAMES } from './config.ts';
 import { renderReport } from './report.ts';
@@ -21,7 +22,7 @@ const PAGE_HEADERS = {
 };
 const START_BODY = {
   type: 'object', required: ['url'],
-  properties: { url: { type: 'string' }, headers: { type: 'object', additionalProperties: { type: 'string' }, maxProperties: 20 } },
+  properties: { url: { type: 'string' }, headers: { type: 'object', additionalProperties: { type: 'string' }, maxProperties: 20 }, keepSignedIn: { type: 'boolean' } },
 } as const;
 /** A preset by name, or a custom limit. Chrome takes up to a few Gbps; anything sensible fits. */
 const THROTTLE_BODY = {
@@ -38,6 +39,7 @@ export async function startServer(options: CaptureOptions & { port?: number }): 
   const listeners = new Set<FastifyReply>();
   // A listener that has just gone away is removed by its own close handler.
   const send = (message: SSEMessage) => listeners.forEach((reply) => void reply.sse.send(message).catch(() => {}));
+  await removeCleanProfiles(options.dataDir);
   const engine = new CaptureEngine(options, {
     onSession: (session) => send({ data: lightSession(session) }),
     onCapture: (batch) => send({ event: CAPTURE_EVENT, data: batch }),
@@ -60,11 +62,11 @@ export async function startServer(options: CaptureOptions & { port?: number }): 
     listeners.add(reply);
     await Promise.all(sent);
   });
-  app.post<{ Body: { url: string; headers?: Record<string, string> } }>(Api.session, { schema: { body: START_BODY } }, async (request, reply) => {
+  app.post<{ Body: { url: string; headers?: Record<string, string>; keepSignedIn?: boolean } }>(Api.session, { schema: { body: START_BODY } }, async (request, reply) => {
     const url = normaliseUrl(request.body.url);
     if (!url) return reply.code(400).send({ message: 'Enter a web address that starts with http:// or https://' });
     const headers = Object.entries(request.body.headers ?? {}).filter(([name]) => HEADER_NAME.test(name) && !RESERVED_HEADER.test(name));
-    engine.start(url, Object.fromEntries(headers)).catch((err: Error) => console.error(err));
+    engine.start(url, Object.fromEntries(headers), request.body.keepSignedIn).catch((err: Error) => console.error(err));
     return reply.code(202).send({ message: 'Started' });
   });
   app.get(Api.saved, async () => listSaved(options.dataDir));
@@ -109,6 +111,7 @@ export async function startServer(options: CaptureOptions & { port?: number }): 
     url,
     close: async () => {
       await engine.stop();
+      await removeCleanProfiles(options.dataDir);
       await app.close();
     },
   };
