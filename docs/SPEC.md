@@ -130,6 +130,8 @@ Known limits: DASH manifests are not decoded; HTTP/3 traffic cannot be measured 
   connection from the handshake; ongoing values need the optional spin bit at both ends.
 - CDN location: Cloudflare documents `Cf-Ray` (data centre code), Fastly `X-Served-By` (cache
   server identity), CloudFront a `cdn-pop` server timing metric. Others are not confirmed yet.
+- CDN name (10 Dec 2026): taken from the ASN that announces the server's address (offline iptoasn database),
+  headers only as a fallback; any other network shows its ASN and name unchanged.
 - Matching a captured connection to a request: in a localhost HTTP/1.1 test, the DevTools
   `connectionId` equalled the socket id in Chrome's net log, which gives the local port. HTTP/2
   is untested; it shares one connection between requests, so its numbers are per connection.

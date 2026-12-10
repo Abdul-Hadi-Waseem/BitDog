@@ -141,14 +141,15 @@ export function normaliseUrl(typed: string): string | null {
 async function readManifest(recorder: Recorder, url: string, signal: AbortSignal, headers: Record<string, string>, packets?: boolean): Promise<() => Promise<void>> {
   recorder.recording();
   const fetchBytes = directFetcher(signal, headers);
-  const { url: finalUrl, bytes } = await fetchBytes(url);
-  const document = recorder.addDocument({ requestedUrl: url, url: finalUrl, text: new TextDecoder().decode(bytes) }, FetchedBy.BitDog);
-  if (!document) throw new Error('That address did not return an HLS or DASH manifest');
+  // Started before the first fetch, so BitDog's own connections are seen opening and told apart from other apps'.
+  const stopPackets = await startPacketCapture(recorder, packets);
   // No player here, so BitDog plays its part: it follows every rung and fetches each new segment.
   const follower = new Follower(recorder, { followSegments: true });
-  const stopPackets = await startPacketCapture(recorder, packets);
-  follower.add(document, fetchBytes);
   try {
+    const { url: finalUrl, bytes } = await fetchBytes(url);
+    const document = recorder.addDocument({ requestedUrl: url, url: finalUrl, text: new TextDecoder().decode(bytes) }, FetchedBy.BitDog);
+    if (!document) throw new Error('That address did not return an HLS or DASH manifest');
+    follower.add(document, fetchBytes);
     // First the playlists the manifest lists, then the tracks inside them.
     await follower.pass();
     await follower.pass();

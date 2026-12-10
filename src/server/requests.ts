@@ -52,8 +52,11 @@ async function add(request: Request, recorder: Recorder, inits: Map<string, Uint
   if (response) {
     const address = await response.serverAddr();
     record.server = address ? serverAddress(address.ipAddress, address.port) : undefined;
+    record.cdn = readCdn(responseHeaders, record.server);
     record.protocol = await response.httpVersion();
-    record.bytes = (await request.sizes().catch(() => null))?.responseBodySize;
+    // Chrome reports a negative body size for a response it served from its own cache; the body length fills it in below.
+    const size = (await request.sizes().catch(() => null))?.responseBodySize;
+    record.bytes = size !== undefined && size > 0 ? size : undefined;
     if (role === RequestRole.Manifest || role === RequestRole.Playlist) record.text = await readText(response);
     if (role === RequestRole.Init || role === RequestRole.Segment) await readBody(record, response, recorder, inits, listed);
   }

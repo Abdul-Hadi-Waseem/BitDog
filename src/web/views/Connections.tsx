@@ -63,7 +63,7 @@ export function Connections({ session, rows }: { session: Session; rows: Row[] }
       {!packets.available && <p className="border-b border-line bg-bar px-3 py-1 text-warn">Connections need a packet capture: {packets.reason}</p>}
       <div className="flex items-center gap-3 border-b border-line px-2 py-1.5">
         <InterfacePicker />
-        <p className="min-w-0 flex-1 text-muted">Requests are linked by server address and time: Chrome does not say which local port a request used. A link is marked ambiguous when several connections to that server were open.</p>
+        <p className="min-w-0 flex-1 text-muted">Requests are linked by server address and time: Chrome does not say which local port a request used. A link is marked ambiguous when several connections to that server were open. Connections already open when the capture began are left out: they may belong to another app.</p>
         <span className="flex flex-col items-end">
           {/* A disabled button gets no hover, so the reason sits on its wrapper. */}
           <span title={packets.available ? undefined : packets.reason}>

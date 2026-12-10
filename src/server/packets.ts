@@ -21,7 +21,7 @@ const EXPORT_FILTER = 'tcp port 443 or udp port 443';
 const FIELDS = [
   'frame.time_epoch', 'frame.len', 'ip.src', 'ipv6.src', 'ip.dst', 'ipv6.dst', 'tcp.srcport', 'tcp.dstport', 'udp.srcport', 'udp.dstport', 'tcp.stream', 'udp.stream',
   'tcp.analysis.ack_rtt', 'tcp.analysis.initial_rtt', 'tcp.analysis.retransmission', 'tcp.analysis.fast_retransmission', 'tcp.analysis.lost_segment',
-  'tcp.analysis.duplicate_ack', 'tcp.analysis.zero_window', 'tcp.flags.reset',
+  'tcp.analysis.duplicate_ack', 'tcp.analysis.zero_window', 'tcp.flags.reset', 'tcp.flags.syn',
   'tls.handshake.extensions.supported_version', 'tls.handshake.version', 'tls.handshake.extensions_server_name', 'tls.handshake.extensions_alpn_str',
 ] as const;
 export type Fields = Partial<Record<(typeof FIELDS)[number], string>>;
@@ -30,6 +30,8 @@ const WEB_PORTS = new Set(['443', '80']);
 const TRUE = 'True';
 const TLS_VERSIONS: Readonly<Record<string, string>> = { '0x0304': 'TLS 1.3', '0x0303': 'TLS 1.2', '0x0302': 'TLS 1.1', '0x0301': 'TLS 1.0' };
 export const PacketLimits = {
+  /** Longest wait for tshark to start listening before the capture goes on without it. */
+  startMs: 3000,
   /** Connections kept; the least recently active go first. */
   connections: 2000,
   /** Round-trip samples kept per server or connection; beyond it a random sample stands for all. */
@@ -152,11 +154,18 @@ export async function capturePackets(tshark: string, target: PacketTarget): Prom
   const read = () => {
     const thisRun = ++run;
     target.setCaptureInterface(iface);
-    reader = watch(spawn(tshark, ['-i', iface, '-l', '-n', '-Q', '-f', CAPTURE_FILTER, '-T', 'fields', '-E', 'separator=\t', '-E', 'occurrence=f', ...FIELDS.flatMap((f) => ['-e', f])], { stdio: ['ignore', 'pipe', 'pipe'] }));
+    // Not quiet (-Q): tshark's "Capturing on" line is how BitDog knows it is ready.
+    reader = watch(spawn(tshark, ['-i', iface, '-l', '-n', '-f', CAPTURE_FILTER, '-T', 'fields', '-E', 'separator=\t', '-E', 'occurrence=f', ...FIELDS.flatMap((f) => ['-e', f])], { stdio: ['ignore', 'pipe', 'pipe'] }));
     createInterface({ input: reader.stdout! }).on('line', (line) => {
       const fields = parseFields(line);
-      servers.add(fields);
-      connections.add(fields, thisRun);
+      // A connection already open when capture began may be another app's, so its packets count nowhere.
+      if (connections.add(fields, thisRun)) servers.add(fields);
+    });
+    const started = reader.stderr!;
+    return new Promise<void>((resolve) => {
+      started.on('data', (chunk: Buffer | string) => { if (String(chunk).includes('Capturing on')) resolve(); });
+      reader!.once('exit', () => resolve());
+      setTimeout(resolve, PacketLimits.startMs);
     });
   };
   // A capture filter is fixed once tshark starts, so a new server means a new writer; older files stay in the ring.
@@ -179,11 +188,11 @@ export async function capturePackets(tshark: string, target: PacketTarget): Prom
       reader?.kill('SIGTERM');
       writer?.child.kill('SIGTERM');
       writer = undefined;
-      read();
+      void read();
       write();
     },
   };
-  read();
+  await read();
   running = current;
   return () => {
     clearInterval(timer);
@@ -274,20 +283,25 @@ export class ServerTable {
 
 /** Running totals per TCP connection or QUIC flow, from tshark's fields. Bounded: the least recently active go first. */
 export class ConnectionTable {
-  readonly #connections = new Map<string, Omit<Connection, 'rttMin' | 'rttMedian' | 'rttMax' | 'rttSamples'> & { rtt: Rtt }>();
+  readonly #connections = new Map<string, Omit<Connection, 'rttMin' | 'rttMedian' | 'rttMax' | 'rttSamples'> & { rtt: Rtt; opened: boolean }>();
   changed = false;
 
-  /** `run` tells tshark runs apart: each numbers its streams from 0. */
-  add(field: Fields, run = 0): void {
+  /**
+   * `run` tells tshark runs apart: each numbers its streams from 0. True when the packet belongs to a connection
+   * seen opening (or a QUIC flow): one already open when capture began was not opened by BitDog's browser.
+   */
+  add(field: Fields, run = 0): boolean {
     const ends = endpoints(field);
-    if (!ends) return;
+    if (!ends) return false;
     const { quic, fromServer } = ends;
     const id = `${run}/${quic ? `udp${field['udp.stream']}` : `tcp${field['tcp.stream']}`}`;
     const at = Number(field['frame.time_epoch']) * 1000;
     const c = this.#connections.get(id) ?? {
       id, local: ends.local, remote: ends.server, quic, start: at, end: at, sent: 0, received: 0, packets: 0, rtt: new Rtt(),
-      retransmits: 0, lost: 0, duplicateAcks: 0, zeroWindows: 0, resets: 0,
+      retransmits: 0, lost: 0, duplicateAcks: 0, zeroWindows: 0, resets: 0, opened: quic,
     };
+    // This Mac's SYN opens a TCP connection.
+    if (!fromServer && field['tcp.flags.syn'] === TRUE) c.opened = true;
     // Moved to the end, so the first one is always the least recently active.
     this.#connections.delete(id);
     this.#connections.set(id, c);
@@ -313,12 +327,13 @@ export class ConnectionTable {
     const version = fromServer && (field['tls.handshake.extensions.supported_version'] || field['tls.handshake.version']);
     if (version) c.tls = TLS_VERSIONS[version] ?? version;
     this.changed = true;
+    return c.opened;
   }
 
   /** `servers` keeps only connections to them. Oldest first. */
   take(servers?: ReadonlySet<string>): Connection[] {
     this.changed = false;
-    return [...this.#connections.values()].filter((c) => !servers || servers.has(c.remote)).map(({ rtt, ...c }) => ({ ...c, ...rtt.stats() })).toSorted((a, b) => a.start - b.start);
+    return [...this.#connections.values()].filter((c) => c.opened && (!servers || servers.has(c.remote))).map(({ rtt, opened: _opened, ...c }) => ({ ...c, ...rtt.stats() })).toSorted((a, b) => a.start - b.start);
   }
 }
 

@@ -35,17 +35,19 @@ test('sums round trips, retransmits and losses per server, from the server side'
   ]);
 });
 
-test('sums each connection: both directions, TLS, SNI, ALPN and packet evidence', () => {
+test('sums each connection BitDog saw opening: both directions, TLS, SNI, ALPN and packet evidence', () => {
   const table = new ConnectionTable();
   const at = (s: number, rest: Fields = {}) => ({ 'frame.time_epoch': String(1000 + s), 'frame.len': '100', ...rest });
-  table.add(packet(MAC, SERVER, '51000', '443', at(0, { 'tls.handshake.version': '0x0303', 'tls.handshake.extensions_server_name': 'media.example', 'tls.handshake.extensions_alpn_str': 'h2' })));
+  table.add(packet(MAC, SERVER, '51000', '443', at(0, { 'tcp.flags.syn': 'True', 'tls.handshake.version': '0x0303', 'tls.handshake.extensions_server_name': 'media.example', 'tls.handshake.extensions_alpn_str': 'h2' })));
   table.add(packet(SERVER, MAC, '443', '51000', at(0.03, { 'tls.handshake.extensions.supported_version': '0x0304', 'tls.handshake.version': '0x0303', 'tcp.analysis.initial_rtt': '0.03' })));
   table.add(packet(SERVER, MAC, '443', '51000', at(1, { 'tcp.analysis.ack_rtt': '0.025', 'tcp.analysis.retransmission': '1', 'tcp.analysis.duplicate_ack': '1' })));
   table.add(packet(MAC, SERVER, '51000', '443', at(2, { 'tcp.analysis.zero_window': '1', 'tcp.flags.reset': 'True' })));
   table.add(packet(MAC, SERVER, '51000', '443', at(2, { 'tcp.flags.reset': 'False' })));
   // Another server, and a second tshark run numbering its streams from 0 again.
   table.add(packet(MAC, '198.51.100.9', '51002', '443', at(3, { 'tcp.stream': '7' })));
-  table.add(packet(MAC, SERVER, '51003', '443', at(4)), 1);
+  table.add(packet(MAC, SERVER, '51003', '443', at(4, { 'tcp.flags.syn': 'True' })), 1);
+  // Already open when capture began, never seen opening: maybe another app's, so left out.
+  assert.equal(table.add(packet(SERVER, MAC, '443', '51004', at(5, { 'tcp.stream': '9' }))), false);
   const [first, ...rest] = table.take(new Set([`${SERVER}:443`]));
   assert.deepEqual(first, {
     id: '0/tcp0', local: '192.168.1.2:51000', remote: '203.0.113.5:443', quic: false, start: 1_000_000, end: 1_002_000, sent: 300, received: 200, packets: 5,
@@ -101,6 +103,7 @@ test('the packet download only serves a known session', async () => {
 test('one form for server addresses, bracketed or not, from Chrome, WebKit, Node and tshark', () => {
   assert.equal(serverAddress('2001:db8::1', 443), '[2001:db8::1]:443');
   assert.equal(serverAddress('[2001:db8::1]', '443'), '[2001:db8::1]:443');
+  assert.equal(serverAddress('::ffff:203.0.113.5', 443), '203.0.113.5:443');
   assert.equal(serverAddress('203.0.113.5', 80), '203.0.113.5:80');
   const table = new ServerTable();
   table.add(packet('2001:db8::1', MAC, '443', '51000'));

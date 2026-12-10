@@ -67,3 +67,12 @@ export const Timing = {
   fetchMs: 15_000,
   navigationMs: 60_000,
 } as const;
+
+/**
+ * CDN networks by the ASN that announces the server's address: the network itself, not a header the server writes.
+ * Only well-known ASNs that belong to the CDN or cloud named; anything else shows its ASN and network name as is.
+ */
+export const CDN_NETWORKS: Readonly<Record<number, string>> = {
+  13335: 'Cloudflare', 20940: 'Akamai', 16625: 'Akamai', 54113: 'Fastly', 15133: 'Edgio', 22822: 'Edgio',
+  16509: 'Amazon (CloudFront or AWS)', 15169: 'Google', 8075: 'Microsoft', 45102: 'Alibaba Cloud',
+};

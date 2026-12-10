@@ -26,6 +26,7 @@
   "dependencies": {
     "@fastify/sse": "^0.6.2",
     "@fastify/static": "^11.0.0",
+    "@ip-location-db/iptoasn-asn-mmdb": "^2.3.2026061719",
     "@svta/cml-cmcd": "^2.8.4",
     "@svta/cml-webvtt": "^1.1.0",
     "@types/http-cache-semantics": "^4.2.0",
@@ -35,6 +36,7 @@
     "hls-parser": "^0.16.2",
     "http-cache-semantics": "^4.3.0",
     "lucide-react": "^1.87.0",
+    "maxmind": "^5.1.1",
     "mediabunny": "^1.66.5",
     "mp4box": "^2.6.0",
     "p-queue": "^10.0.0",

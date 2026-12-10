@@ -25,3 +25,6 @@ assistant skill that drives the analyzer and explains a session.
 - The same segment from another edge or from the origin, compared by status, headers, timing and a hash.
 - Encoder fingerprint: encoder settings written into the stream, profile and level, rungs encoded differently.
 - An MCP / assistant integration that reads a session's evidence and explains it, never adding verdicts.
+- Real packet loss: Chrome's network emulation cannot drop TCP packets (its packet-loss setting is WebRTC only),
+  so the "Unstable mobile line" limit moves bandwidth and delay every second instead. True loss would need the
+  macOS traffic shaper (dnctl/pfctl), with the Mac password each time; left out on purpose for now.

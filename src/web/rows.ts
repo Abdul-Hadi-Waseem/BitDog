@@ -53,7 +53,7 @@ function toRow(r: StreamRequest, playlist: StreamPlaylist | undefined, extra: Is
     size: r.bytes, ttfb: r.timing.firstByte, download, speed: r.duration && total ? (r.duration * 1000) / total : undefined,
     mbps: r.bytes && download ? (r.bytes * 8) / download / 1000 : undefined, codec: r.tracks?.map((t) => t.codec).join(', ') ?? '',
     res: video ? `${video.width}×${video.height}` : '', fps: video?.fps, kbps: r.tracks?.length ? r.tracks.reduce((sum, t) => sum + t.kbps, 0) : undefined, gop: gopOf(video),
-    cache: r.cdn.cache === 'unknown' ? '' : r.cdn.cache, cdn: [r.cdn.name, r.cdn.location].filter(Boolean).join(' '), protocol: r.protocol ?? '', server: r.server ?? '',
+    cache: r.cdn.cache === 'unknown' ? '' : r.cdn.cache, cdn: [r.cdn.name ?? (r.cdn.asn && `AS${r.cdn.asn} ${r.cdn.network ?? ''}`.trim()), r.cdn.location].filter(Boolean).join(' '), protocol: r.protocol ?? '', server: r.server ?? '',
     audio: playlist?.rendition?.type === 'AUDIO', issue: issues.map((i) => i.name).join(', '), file: url.pathname.split('/').at(-1) || url.pathname, host: url.host, request: r, issues, cmcd: cmcdOf(r),
   };
 }
@@ -63,12 +63,13 @@ function cmcdOf(r: StreamRequest): string {
   return fields.find((f) => f.key === 'sid')?.value ?? (fields.length ? 'yes' : unreadable.length ? 'hidden' : '');
 }
 
-/** Seconds between keyframes inside the segment, or the whole segment when it holds one. */
+/** Seconds between keyframes inside the segment, or the whole segment when it holds one at its start. */
 function gopOf(video: NonNullable<StreamRequest['tracks']>[number] | undefined): number | undefined {
   const keys = video?.keyframes;
   if (!video || !keys?.length) return undefined;
-  // One keyframe only shows the GOP is at least as long as the segment, so nothing is claimed.
-  return keys.length > 1 ? Number(((keys.at(-1)! - keys[0]!) / (keys.length - 1)).toFixed(3)) : undefined;
+  if (keys.length > 1) return Number(((keys.at(-1)! - keys[0]!) / (keys.length - 1)).toFixed(3));
+  // One keyframe, at the start: the next one opens the next segment (Spec checks 7.4 shows whether they all do).
+  return video.startsWithKeyframe ? video.duration : undefined;
 }
 
 /** Throws the parser's message while the filter is half typed. */

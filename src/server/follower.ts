@@ -144,7 +144,7 @@ export class Follower {
     this.#recorder.addRequest({
       fetchedBy: FetchedBy.BitDog, role, method: 'GET', url, status: fetched.status, at: started - Date.parse(this.#recorder.session.startedAt), bytes: fetched.bytes.length, server: fetched.server,
       timing: { firstByte: round(fetched.firstByte), download: round(fetched.total - fetched.firstByte), total: round(fetched.total) },
-      cdn: readCdn(fetched.headers), requestHeaders: {}, responseHeaders: hideSecrets(fetched.headers), ...extra,
+      cdn: readCdn(fetched.headers, fetched.server), requestHeaders: {}, responseHeaders: hideSecrets(fetched.headers), ...extra,
     });
   }
 

@@ -11,7 +11,8 @@ const LINK_SLACK_MS = 250;
  * passes on Chrome's address as Chrome gives it and brackets WebKit's IPv6 itself; Node's sockets never bracket.
  */
 export function serverAddress(ip: string, port: number | string): string {
-  const bare = ip.replace(/^\[(.*)\]$/, '$1');
+  // An IPv4 address written the IPv6 way (::ffff:1.2.3.4) is the same server.
+  const bare = ip.replace(/^\[(.*)\]$/, '$1').replace(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/i, '$1');
   return bare.includes(':') ? `[${bare}]:${port}` : `${bare}:${port}`;
 }
 

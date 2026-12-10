@@ -8,13 +8,13 @@ import { after, before, test } from 'node:test';
 import { EventEmitter, once } from 'node:events';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { BrowserContext } from 'playwright-core';
-import { networkThrottle } from '../src/server/browser.ts';
+import { networkThrottle, unstableStep } from '../src/server/browser.ts';
 import { CAPTURE_FILE, LOOPBACK, SESSION_FILE, SESSIONS_FOLDER } from '../src/server/config.ts';
 import { latestStill, Still } from '../src/server/stills.ts';
 import { StillReason } from '../src/shared/stills.ts';
 import { startServer, type RunningServer } from '../src/server/server.ts';
 import { audioLayout, AudioLayout } from '../src/shared/audio.ts';
-import { Api, DocumentKind, FetchedBy, IncidentSource, RequestRole, SessionStatus, THROTTLE_NEEDS_PAGE, THROTTLE_PRESETS, ThrottlePreset } from '../src/shared/constants.ts';
+import { Api, DocumentKind, FetchedBy, IncidentSource, RequestRole, SessionStatus, THROTTLE_NEEDS_PAGE, THROTTLE_PRESETS, ThrottlePreset, UNSTABLE_LINE } from '../src/shared/constants.ts';
 import { drmAnswer, Protection } from '../src/shared/drm.ts';
 import { byNo, type CaptureBatch } from '../src/shared/capture.ts';
 import { parseMedia } from '../src/shared/hls.ts';
@@ -309,6 +309,25 @@ test('throttle: a frame that moved to another site gets a fresh CDP session, not
   page.emit('framenavigated', frame);
   await new Promise((resolve) => setTimeout(resolve, 10));
   assert.deepEqual(sent, [0, 1, 2]);
+});
+
+test('throttle: an unstable line moves every second through the fixed pattern, and stops with the window', async () => {
+  const page = Object.assign(new EventEmitter(), { mainFrame: () => ({}), frames: () => [page.mainFrame()] });
+  const sent: { latency: number; downloadThroughput: number }[] = [];
+  const window = Object.assign(new EventEmitter(), {
+    pages: () => [page],
+    newCDPSession: async () => ({ send: async (_method: string, params: { latency: number; downloadThroughput: number }) => { sent.push(params); } }),
+  });
+  const limit = THROTTLE_PRESETS[ThrottlePreset.Unstable].limit!;
+  await networkThrottle(window as unknown as BrowserContext)(limit);
+  await delay(2100);
+  window.emit('close');
+  const count = sent.length;
+  await delay(1100);
+  assert.equal(sent.length, count);
+  assert.deepEqual(sent.slice(0, 3).map((p) => p.latency), [0, 1, 2].map((s) => unstableStep(limit, s).latencyMs));
+  assert.deepEqual(sent.slice(0, 3).map((p) => p.downloadThroughput), [0, 1, 2].map((s) => unstableStep(limit, s).mbps * 125_000));
+  assert.equal(unstableStep(limit, UNSTABLE_LINE.length).mbps, unstableStep(limit, 0).mbps);
 });
 
 test('refuses other websites and addresses that are not web pages', async () => {

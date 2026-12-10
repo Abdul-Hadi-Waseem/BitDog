@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { getDomain } from 'tldts';
 import { join } from 'node:path';
 import { chromium, type BrowserContext, type CDPSession, type Frame, type Page, type Response } from 'playwright-core';
-import { FetchedBy, type Throttle } from '../shared/constants.ts';
+import { FetchedBy, UNSTABLE_LINE, type Throttle } from '../shared/constants.ts';
 import { CLEAN_PROFILES_FOLDER, Limits, PROFILE_FOLDER, SESSION_COOKIES_FILE, Timing } from './config.ts';
 import { HLS_JS_MARKER, HLS_JS_NAME, looksLikeManifest, mayBeManifest, readPageFacts, watchMedia, type VideoFacts } from './detect.ts';
 import { playerFetcher } from './fetch.ts';
@@ -116,6 +116,12 @@ async function watchContext(context: BrowserContext, recorder: Recorder, url: st
   return stop;
 }
 
+/** The limit in force `second` seconds after an unstable limit was set. */
+export function unstableStep(limit: Throttle, second: number): Throttle {
+  const [share, extraMs] = UNSTABLE_LINE[second % UNSTABLE_LINE.length]!;
+  return { mbps: limit.mbps * share, latencyMs: limit.latencyMs + extraMs };
+}
+
 /**
  * Chrome's own network emulation, set through a CDP session per target: each page, each frame in a process of its
  * own, and pages and frames that open later. Service workers are separate targets Playwright gives no session for.
@@ -123,6 +129,7 @@ async function watchContext(context: BrowserContext, recorder: Recorder, url: st
  */
 export function networkThrottle(context: BrowserContext): PageCapture['throttle'] {
   let current: Throttle | null = null;
+  let timer: ReturnType<typeof setInterval> | undefined;
   const sessions = new WeakMap<Page | Frame, Promise<CDPSession>>();
   const apply = async (target: Page | Frame) => {
     let session = sessions.get(target);
@@ -142,9 +149,16 @@ export function networkThrottle(context: BrowserContext): PageCapture['throttle'
   };
   context.pages().forEach(watch);
   context.on('page', watch);
+  const applyAll = () => Promise.all(context.pages().flatMap((page) => [page, ...page.frames().slice(1)]).map((target) => tryApply(target)));
+  context.on('close', () => clearInterval(timer));
   return async (limit) => {
-    current = limit;
-    await Promise.all(context.pages().flatMap((page) => [page, ...page.frames().slice(1)]).map((target) => tryApply(target)));
+    clearInterval(timer);
+    current = limit?.unstable ? unstableStep(limit, 0) : limit;
+    if (limit?.unstable) {
+      let second = 0;
+      timer = setInterval(() => { current = unstableStep(limit, ++second); void applyAll(); }, 1000);
+    }
+    await applyAll();
   };
 }
 
