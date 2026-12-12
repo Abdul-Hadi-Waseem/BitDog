@@ -1,10 +1,12 @@
 import { byNo, type PlayerSample, type ServerStats, type StreamRequest } from './capture.ts';
+import { BitrateCheck, bitrateFindings } from './bitrate.ts';
 import { AV_LABEL, avOffsets, edgeSwitches, SwitchKind } from './changes.ts';
 import { CacheResult, IncidentSource, RequestRole } from './constants.ts';
 import { describeFault, type InjectedFault } from './faults.ts';
 import { rangeKey } from './hls.ts';
 import { findIssues, limitAt, Severity } from './issues.ts';
 import { deliveryName } from './networks.ts';
+import { PictureCheck, pictureFindings } from './picture.ts';
 import { sessionQoe, stallCauses, type Stall } from './playback.ts';
 import { MseEventKind, type Incident, type MseEvent, type Session } from './session.ts';
 import { groupStreams, rungName, type StreamPlaylist } from './streams.ts';
@@ -33,7 +35,7 @@ export const EVIDENCE_SECTION: Readonly<Record<EvidenceKind, string | undefined>
 export const Rule = {
   Refused: 'refused', PlaylistStalled: 'playlist-stalled', MediaFailed: 'media-failed', SlowFirstByte: 'slow-first-byte', LowThroughput: 'low-throughput',
   MissSlow: 'miss-slow', MediaTiming: 'media-timing', AppendFailed: 'append-failed', BufferFull: 'buffer-full', DecodeFailed: 'decode-failed', Licence: 'licence',
-  Stall: 'stall', FramesStopped: 'frames-stopped', DroppedFrames: 'dropped-frames', Rendition: 'rendition', EdgeSwitch: 'edge-switch', Injected: 'injected',
+  Stall: 'stall', FramesStopped: 'frames-stopped', DroppedFrames: 'dropped-frames', Rendition: 'rendition', EdgeSwitch: 'edge-switch', Injected: 'injected', MediaQuality: 'media-quality',
 } as const;
 export type Rule = (typeof Rule)[keyof typeof Rule];
 
@@ -109,7 +111,7 @@ export function diagnose(input: DiagnosisInput): Diagnosis {
     limit: (at) => limitAt(session.throttle, at), time: (iso) => Date.parse(iso) - start,
   };
   const incidents = [
-    ...refused(c), ...playlistStalled(c), ...mediaFailed(c), ...slowFirstByte(c), ...lowThroughput(c), ...missSlow(c), ...mediaTiming(c),
+    ...refused(c), ...playlistStalled(c), ...mediaFailed(c), ...slowFirstByte(c), ...lowThroughput(c), ...missSlow(c), ...mediaTiming(c), ...mediaQuality(c),
     ...appendFailed(c), ...endedWithError(c), ...decodeFailed(c), ...licence(c), ...stalls(c), ...framesStopped(c), ...rendition(c), ...edgeSwitch(c), ...injected(c),
   ].toSorted((a, b) => Number(a.severity !== Severity.Error) - Number(b.severity !== Severity.Error) || b.to - a.to);
   return { incidents, answers: [slowest(c), stuckAtRung(c), behindLive(c), avTimestamps(c)].flatMap((a) => a ?? []), checked: checked(c) };
@@ -118,7 +120,7 @@ export function diagnose(input: DiagnosisInput): Diagnosis {
 function fromRequest(c: Ctx, r: StreamRequest, text: string): Evidence {
   return { kind: EvidenceKind.Request, origin: EvidenceOrigin.Browser, at: r.at, requestNo: r.no, text: `#${r.no} ${[c.rung(r), r.role, r.sequence === undefined ? '' : `seq ${r.sequence}`].filter(Boolean).join(' ')}: ${text}` };
 }
-const fromFinding = (f: Finding): Evidence => ({ kind: EvidenceKind.Finding, origin: EvidenceOrigin.BitDog, at: f.at, requestNo: f.requestNo, text: `${f.check}${f.rung ? ` (${f.rung})` : ''}: ${f.measured}` });
+const fromFinding = (f: Pick<Finding, 'at' | 'requestNo' | 'rung' | 'measured'> & { check: string }): Evidence => ({ kind: EvidenceKind.Finding, origin: EvidenceOrigin.BitDog, at: f.at, requestNo: f.requestNo, text: `${f.check}${f.rung ? ` (${f.rung})` : ''}: ${f.measured}` });
 const fromIncident = (c: Ctx, i: Incident): Evidence => ({ kind: EvidenceKind.Incident, origin: EvidenceOrigin.Browser, at: c.time(i.firstAt), text: `${i.message}${i.count > 1 ? ` (${i.count}×)` : ''}` });
 const fromMse = (e: MseEvent): Evidence => ({
   kind: EvidenceKind.Mse, origin: EvidenceOrigin.Browser, at: e.at,
@@ -413,6 +415,44 @@ function mediaTiming(c: Ctx): DiagnosisIncident[] {
       ] : [],
       alternatives: limit ? [{ layer: Layer.Player, text: 'The player reloads too slowly for the live window, limit or not.' }] : check === TimingCheck.SequenceGap ? [{ layer: Layer.Origin, text: 'The live window is too short for the reload interval.' }, { layer: Layer.Network, text: 'Slow reloads.' }] : [],
       next,
+    });
+  });
+}
+
+const QUALITY_RULE: Record<BitrateCheck | PictureCheck, { strength: Strength; next: string }> = {
+  [BitrateCheck.BppHigh]: { strength: Strength.Weak, next: 'Compare this rung\'s encoder bitrate with its resolution and frame rate: it may spend bits the picture cannot show.' },
+  [BitrateCheck.BppLow]: { strength: Strength.Weak, next: 'Raise this rung\'s bitrate or lower its resolution: it is likely soft.' },
+  [BitrateCheck.CloseStep]: { strength: Strength.Weak, next: 'Spread the ladder\'s bitrates further apart, or drop one of the two rungs.' },
+  [BitrateCheck.BigJump]: { strength: Strength.Weak, next: 'Add a rung between the two, so players are not forced into a big drop or climb.' },
+  [BitrateCheck.Spike]: { strength: Strength.Moderate, next: 'Cap the encoder\'s peak (VBV maxrate and buffer size) for this rung.' },
+  [BitrateCheck.KeyframeCost]: { strength: Strength.Weak, next: 'Check the keyframe interval and keyframe quality settings.' },
+  [PictureCheck.Black]: { strength: Strength.Strong, next: 'Check the source feed and the encoder input at these times.' },
+  [PictureCheck.Frozen]: { strength: Strength.Strong, next: 'Check the source feed and the encoder input at these times.' },
+  [PictureCheck.Silent]: { strength: Strength.Strong, next: 'Check the audio input and mix at these times.' },
+  [PictureCheck.NotSharper]: { strength: Strength.Moderate, next: 'Check this rung\'s encoder settings: it may be scaled up from a lower resolution or starved of bits.' },
+  [PictureCheck.Blockier]: { strength: Strength.Weak, next: 'Compare the two rungs\' encoder settings.' },
+  [PictureCheck.BlurRise]: { strength: Strength.Weak, next: 'Compare these segments with the rung\'s others: a scene change or the encoder starving.' },
+  [PictureCheck.BlockRise]: { strength: Strength.Weak, next: 'Compare these segments with the rung\'s others: a scene change or the encoder starving.' },
+  [PictureCheck.QualityDrop]: { strength: Strength.Weak, next: 'Compare these segments with the rung\'s others: a scene change or the encoder starving.' },
+  [PictureCheck.QualityNotBetter]: { strength: Strength.Weak, next: 'Compare these sequences frame by frame across rungs; if the higher rung looks no better, check its encoder settings or source resolution.' },
+};
+
+/** What the segments' bitrate and picture show about the encode, read by BitDog from the media itself. */
+function mediaQuality(c: Ctx): DiagnosisIncident[] {
+  const rungOf = (id: string | undefined) => { const p = id ? c.playlists.get(id) : undefined; return p ? rungName(p) : ''; };
+  const findings = [...groupStreams(c.session).flatMap((x) => bitrateFindings(c.requests, x)), ...pictureFindings({ requests: c.requests, rungOf })];
+  return [...Map.groupBy(findings.filter((f) => f.severity !== Severity.Info), (f) => f.check)].map(([check, list]) => {
+    const { strength, next } = QUALITY_RULE[check];
+    const rungs = [...new Set(list.map((f) => f.rung).filter(Boolean))];
+    return incident(Rule.MediaQuality, check, {
+      severity: list.some((f) => f.severity === Severity.Error) ? Severity.Error : Severity.Warning, layer: Layer.Origin, strength,
+      headline: `${check}${rungs.length ? ` (${rungs.join(', ')})` : ''}${list.length > 1 ? `, ${list.length} times` : ''}: ${list[0]!.measured}`,
+      symptom: list[0]!.meaning, supporting: list.slice(0, MAX_EVIDENCE * 2).map(fromFinding),
+      clearing: [
+        { layer: Layer.Cdn, text: 'Not a delivery issue: the segments arrived; this is inside the media.', evidence: [] },
+        notPlayer('BitDog found it by reading the segments, without any player.'),
+      ],
+      alternatives: [], next,
     });
   });
 }

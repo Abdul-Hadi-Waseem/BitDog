@@ -4,6 +4,7 @@ import UplotReact from 'uplot-react';
 import 'uplot/dist/uPlot.min.css';
 import { byNo, type PlayerSample } from '../../shared/capture.ts';
 import { RequestRole, SessionStatus } from '../../shared/constants.ts';
+import { PictureSkip, scoresOf } from '../../shared/picture.ts';
 import { sessionQoe, stallCauses, type Qoe } from '../../shared/playback.ts';
 import type { Session } from '../../shared/session.ts';
 import { LATEST_STILL, PROTECTED_STILL, STILL_AT_HEADER, STILLS_PATH, StillReason } from '../../shared/stills.ts';
@@ -31,12 +32,25 @@ export function Player({ samples, rows, session }: { samples: PlayerSample[]; ro
     const at = samples.map((s) => s.at / 1000);
     // By playlist, not by what was decoded: encrypted segments still have timing.
     const segments = rows.filter((r) => r.type === RequestRole.Segment && !r.audio && r.mbps);
+    // The player's own segments only: BitDog's samples of other rungs would mix rungs on one line.
+    const scored = rows.flatMap((r) => {
+      const p = r.request.fetchedBy ? undefined : scoresOf(r.request);
+      return p?.blur === undefined ? [] : [{ time: r.time, blur: p.blur, block: p.block ?? 0, quality: p.quality }];
+    });
+    const rated = scored.flatMap((s) => (s.quality === undefined ? [] : [{ time: s.time, quality: s.quality }]));
     return [
       { title: 'Buffer ahead', unit: 's', stroke: '#3b82f6', at, values: samples.map((s) => s.buffer) },
       { title: 'Picture height playing', unit: 'p', stroke: '#8b5cf6', at, values: samples.map((s) => s.height), stepped: true },
       { title: 'Download speed of each video segment', unit: 'Mbps', stroke: '#10b981', at: segments.map((r) => r.time), values: segments.map((r) => r.mbps!), points: true },
       { title: 'Wait for first byte, video segments', unit: 'ms', stroke: '#f59e0b', at: segments.map((r) => r.time), values: segments.map((r) => r.ttfb ?? 0), points: true },
       { title: 'Frames dropped per second', unit: '', stroke: '#ef4444', at, values: samples.map((s, i) => Math.max(0, s.dropped - (samples[i - 1]?.dropped ?? s.dropped))) },
+      ...(scored.length ? [
+        { title: 'Blur of each video segment, FFmpeg (higher is blurrier; compare over time, not with other streams)', unit: '', stroke: '#06b6d4', at: scored.map((s) => s.time), values: scored.map((s) => s.blur), points: true },
+        { title: 'Blocking of each video segment, FFmpeg (higher is blockier; compare over time, not with other streams)', unit: '', stroke: '#ec4899', at: scored.map((s) => s.time), values: scored.map((s) => s.block), points: true },
+      ] : []),
+      ...(rated.length ? [
+        { title: 'Quality score of each video segment, UVQ 1.5 (higher is better; a trend, not a rating)', unit: '', stroke: '#84cc16', at: rated.map((s) => s.time), values: rated.map((s) => s.quality), points: true },
+      ] : []),
     ];
   }, [samples, rows]);
   const box = useRef<HTMLDivElement>(null);
@@ -47,6 +61,7 @@ export function Player({ samples, rows, session }: { samples: PlayerSample[]; ro
     return () => observer.disconnect();
   }, []);
   const end = Math.max(10, (samples.at(-1)?.at ?? 0) / 1000);
+  const noFfmpeg = rows.some((r) => r.request.picture && 'skipped' in r.request.picture && r.request.picture.skipped === PictureSkip.NoFfmpeg);
   return (
     <div className="h-full overflow-auto px-3 py-2">
       <div ref={box}>
@@ -55,6 +70,7 @@ export function Player({ samples, rows, session }: { samples: PlayerSample[]; ro
         {session.playback?.length ? <Experience qoe={qoe} manifestAt={manifestAt} /> : null}
         {qoe.stalls.length > 0 && <Stalls qoe={qoe} rows={rows} openNo={openNo} onOpen={setOpenNo} />}
         {open && <div className="mb-3 h-80 border border-line"><Selected key={open.no} row={open} /></div>}
+        {noFfmpeg && <p className="mb-2 text-warn">Picture and sound were not checked: FFmpeg is not installed. Setup on the home screen can install it.</p>}
         {width > 0 && samples.length > 0 && charts.map((chart) => <Chart key={chart.title} {...chart} width={width} end={end} />)}
       </div>
     </div>

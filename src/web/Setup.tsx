@@ -7,10 +7,14 @@ const NAME: Readonly<Record<SetupItem, [string, string]>> = {
   [SetupItem.Browser]: ['Browser', 'Opening player pages'],
   [SetupItem.Tshark]: ['Wireshark’s tshark', 'Round-trip time and retransmits in the Servers tab'],
   [SetupItem.Permission]: ['Packet capture permission', 'Round-trip time and retransmits in the Servers tab'],
+  [SetupItem.Ffmpeg]: ['FFmpeg', 'Black, frozen and silent checks, blur and blocking per segment'],
+  [SetupItem.QualityModel]: ['Quality model', 'A learned quality score per segment, compared across rungs (Google UVQ 1.5)'],
 };
 const LABEL: Readonly<Record<SetupAction, string>> = {
   [SetupAction.OpenChromePage]: 'Get Google Chrome', [SetupAction.DownloadTestBrowser]: 'Download a test browser (about 150 MB, no DRM)',
   [SetupAction.InstallTshark]: 'Install with Homebrew', [SetupAction.GrantPermission]: 'Allow packet capture…', [SetupAction.OpenWiresharkPage]: 'Get Wireshark',
+  [SetupAction.InstallFfmpeg]: 'Install with Homebrew',
+  [SetupAction.DownloadQualityModel]: 'Download (32 MB)',
 };
 const AFTER: Partial<Record<SetupAction, string>> = {
   [SetupAction.GrantPermission]: 'Finish the installer macOS opens. Then log out and back in, so the permission applies.',

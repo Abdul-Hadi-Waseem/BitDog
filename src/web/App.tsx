@@ -35,6 +35,7 @@ import { Servers } from './views/Servers.tsx';
 import { Timing } from './views/Timing.tsx';
 import { AlertsPanel, MonitorToggle } from './AlertsPanel.tsx';
 import { ExportBundle } from './BundleDialog.tsx';
+import { Explain } from './Explain.tsx';
 
 const SECTION = 'flex cursor-default items-center gap-2 rounded px-2.5 py-1.5 text-muted hover:bg-raised selected:bg-accent-soft selected:text-text';
 /** Sidebar groups, in order, per docs/PRODUCT.md §2. */
@@ -121,6 +122,7 @@ export function App() {
         <MonitorToggle session={session} />
         <a href={reportUrl()} download className={BUTTON} title="A single HTML file with the findings, to share or attach to a ticket">Report</a>
         <ExportBundle sessionId={session.id} />
+        <Explain sessionId={session.id} />
         <Button isDisabled={!running} onPress={() => void stopSession()} className={BUTTON}>Stop <kbd className="ml-1 text-[10px] text-muted">⌘.</kbd></Button>
         <Button onPress={() => setHome(true)} className={BUTTON}>New stream</Button>
       </header>
@@ -154,7 +156,7 @@ export function App() {
             <TabPanel id="compare" className="min-h-0 flex-1"><Guarded><Compare key={session.id} current={session} /></Guarded></TabPanel>
             <TabPanel id="connections" className="min-h-0 flex-1"><Guarded><Connections key={session.id} session={session} rows={rows} /></Guarded></TabPanel>
             <TabPanel id="drm" className="min-h-0 flex-1"><Guarded><Drm session={session} rows={rows} /></Guarded></TabPanel>
-            <TabPanel id="ladder" className="min-h-0 flex-1"><Guarded><Ladder key={session.id} streams={streams} rows={rows} /></Guarded></TabPanel>
+            <TabPanel id="ladder" className="min-h-0 flex-1"><Guarded><Ladder key={session.id} streams={streams} rows={rows} onOpenRequest={openRequest} /></Guarded></TabPanel>
             <TabPanel id="timing" className="min-h-0 flex-1"><Guarded><Timing findings={timing.findings} behindLive={timing.behindLive} rows={rows} samples={samples} onOpenRequest={openRequest} /></Guarded></TabPanel>
             <TabPanel id="servers" className="min-h-0 flex-1"><Guarded><Servers rows={rows} servers={session.servers} packets={session.packetCapture} /></Guarded></TabPanel>
             <TabPanel id="player" className="min-h-0 flex-1"><Guarded><Player samples={samples} rows={rows} session={session} /></Guarded></TabPanel>

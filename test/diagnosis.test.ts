@@ -11,7 +11,7 @@ import { TimingCheck } from '../src/shared/timing.ts';
 import { TrackKind } from '../src/shared/tracks.ts';
 
 const STARTED = '2026-01-01T00:00:00.000Z';
-const MASTER = '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=3000000,RESOLUTION=1280x720\nhi.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=800000,RESOLUTION=640x360\nlo.m3u8\n';
+const MASTER = '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=3000000,RESOLUTION=1280x720\nhi.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=1500000,RESOLUTION=640x360\nlo.m3u8\n';
 const doc = (id: string, kind: DocumentKind, url: string, text = '') => ({ id, kind, requestedUrl: url, url, text, fetchedBy: FetchedBy.Player, firstSeenAt: STARTED, textAt: STARTED, playerLoads: 1 });
 
 function session(extra: Partial<Session> = {}): Session {
@@ -348,4 +348,14 @@ test('verdict ids hold across captures, so a comparison matches the same verdict
 test('a reload gap that is only a note gives no player, origin or network verdict', () => {
   const findings = [{ check: TimingCheck.SequenceGap, severity: Severity.Info, rung: '240p', measured: 'BitDog\'s own view', expected: 'none', meaning: '', at: 1000 }];
   assert.deepEqual(find(input([seg(0)], { timing: { findings, behindLive: [] } }), Rule.MediaTiming), []);
+});
+
+test('a bitrate spike in one rung is an encode finding, read from the segments, with the delivery and player cleared', () => {
+  const video = (kbps: number) => [{ kind: TrackKind.Video, codec: 'avc1', packets: 50, first: 0, last: 2, duration: 2, kbps, width: 1280, height: 720, fps: 25, startsWithKeyframe: true }];
+  const requests = [2000, 2100, 1900, 5000, 2000, 2050].map((kbps, i) => seg(i * 2000, { tracks: video(kbps) }));
+  const [found] = find(input(requests), Rule.MediaQuality);
+  assert.equal(found?.layer, Layer.Origin);
+  assert.match(found.headline, /^Bitrate spike \(720p\)/);
+  assert.deepEqual(found.supporting.map((e) => e.requestNo), [4]);
+  assert.deepEqual(found.clearing.map((x) => x.layer), [Layer.Cdn, Layer.Player]);
 });

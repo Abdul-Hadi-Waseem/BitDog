@@ -151,6 +151,21 @@ Treat each issue as an incident, not just a log line. Every incident should incl
 
 Fault domains: source/encoder/packager, CDN/origin, client network, browser/player, decoder/rendering and DRM/authentication.
 
+**Explain (opt-in assistant).** The header's Explain button sends BitDog's own findings on the open session to an
+OpenAI-compatible chat model, which words them plainly; it never adds a verdict. Defaults: MiniMax,
+`https://api.minimax.io/v1` (mainland China `https://api.minimax.cn/v1`), model `MiniMax-M4`; any OpenAI-compatible
+endpoint works.
+- Off until a key is set. In the app the key is encrypted with Electron `safeStorage` (macOS Keychain) and only the
+  ciphertext is written to the data folder (`explain-key.bin`); the dashboard only sees "key set". `npm run dev:server`
+  has no keychain and reads `BITDOG_EXPLAIN_KEY` instead. The key goes only over https (plain http only to this Mac),
+  and changing the provider's host without a new key clears it, so a key never reaches another host.
+- Sent: a fixed system prompt (explain only from the evidence, cite request numbers, say "not enough evidence") and
+  one JSON message: diagnosis incidents, answers, what was checked, QoE and the ladder, passed through the evidence
+  bundle redaction (query and path tokens hashed, IPs hidden, `data:` keys stripped), at most 40,000 characters,
+  trimmed by whole items so it stays valid JSON. No frames, bodies, headers or page address. The panel shows both
+  messages, open before the first send to a provider; a send names that payload and gets exactly it (a live capture's
+  newer evidence needs Refresh evidence first).
+
 ### 3.12 Sessions, Comparison & Reports
 Save captures locally with metadata and searchable tags. Reopen sessions offline without implying that offline replay recreates original network conditions. Compare sessions across ISPs, browsers, devices, CDN configurations and deployments. Generate reports containing an executive summary, environment, timeline, request evidence, segment findings, player logs, diagnosis and recommended actions.
 
@@ -250,7 +265,7 @@ Use CDP as the browser-level foundation. Player-specific adapters (hls.js, Shaka
 ## 8. Privacy and security requirements
 
 The “Nothing is sent anywhere” promise must be technically true by default:
-- No telemetry, crash uploads, analytics or remote AI calls by default.
+- No telemetry, crash uploads, analytics or remote AI calls by default (Explain sends only when the user sets a key and presses it; §3.11).
 - Local-only capture and analysis.
 - Explicit user action for exports and sharing.
 - Redact cookies, bearer tokens, playback tickets, license payloads and personal identifiers.

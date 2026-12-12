@@ -3,6 +3,7 @@ import { CUSTOM_KEYS_NOTE, readCmcd } from '../shared/cmcd.ts';
 import { DocumentKind } from '../shared/constants.ts';
 import { documentKind, mediaFacts, parseMaster, parseMedia } from '../shared/hls.ts';
 import { timestampMapOf } from '../shared/issues.ts';
+import type { Picture, Span } from '../shared/picture.ts';
 import { TrackKind } from '../shared/tracks.ts';
 import { bitrate, bytes, ms, seconds } from './format.ts';
 import type { Row } from './rows.ts';
@@ -26,6 +27,7 @@ export function requestNodes(row: Row): Node[] {
     })),
     ...(r.tracks ?? []).flatMap((track, i) => trackNodes(track, i)),
     ...(r.tracksError ? [{ id: 'tracks', label: 'Media', value: r.tracksError }] : []),
+    ...pictureNodes(r.picture),
     ...(r.text ? playlistNodes(r.text, r.url) : []),
     ...cmcdNodes(r),
     ...subtitleNodes(r.head),
@@ -56,6 +58,19 @@ function trackNodes(t: SegmentTrack, index: number): Node[] {
     ['Bitrate', bitrate(t.kbps * 1000)], [video ? 'Frames' : 'Audio frames', t.packets], ['Duration', `${t.duration} s`], ['First timestamp', `${t.first} s`], ['Last timestamp', `${t.last} s`],
     ['Starts with a keyframe', video ? (t.startsWithKeyframe ? 'yes' : 'no') : undefined], ['Keyframes at', t.keyframes && (t.keyframes.map((k) => `${k} s`).join(', ') || 'none')],
   ]);
+}
+
+/** FFmpeg's scores. Blur and blocking only mean something against other segments, so the text says so. */
+function pictureNodes(p: Picture | undefined): Node[] {
+  if (!p) return [];
+  if ('skipped' in p) return [{ id: 'picture', label: 'Picture and sound', value: p.skipped }];
+  const spans = (list: Span[]) => (list.length ? list.map(([start, end]) => `${start}–${end} s`).join(', ') : 'none');
+  const video = p.frames > 0;
+  return group('picture', 'Picture and sound, checked by FFmpeg', [
+    ['Frames looked at', video ? `${p.frames}, sampled` : undefined], ['Blur', p.blur && `${p.blur} (higher is blurrier; compare with other rungs)`], ['Blocking', p.block && `${p.block} (higher is blockier; compare with other rungs)`],
+    ['Quality score', p.quality === undefined ? p.qualitySkipped : `${p.quality} (UVQ 1.5, higher is better; a trend against other segments and rungs, not a rating)`],
+    ['Black', video ? spans(p.black) : undefined], ['Frozen', video ? spans(p.frozen) : undefined], ['Silent', spans(p.silent)], ['FFmpeg took', ms(p.ms)],
+  ], { tone: p.black.length || p.frozen.length || p.silent.length ? 'warn' : undefined });
 }
 
 function cmcdNodes(r: StreamRequest): Node[] {

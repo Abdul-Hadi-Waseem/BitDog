@@ -17,6 +17,9 @@ import { faultsRoutes } from './routes/faults.ts';
 import { bundleRoutes } from './routes/bundle.ts';
 import { monitorRoutes } from './routes/monitor.ts';
 import { stillsRoutes } from './routes/stills.ts';
+import { explainRoutes } from './routes/explain.ts';
+import { envKeyStore } from './explain.ts';
+import type { KeyStore } from '../shared/assistant.ts';
 import { listSaved, loadSaved } from './saved.ts';
 import { setupState, startSetup } from './setup.ts';
 import { SetupAction } from '../shared/setup.ts';
@@ -41,7 +44,8 @@ const RESERVED_HEADER = /^(host|connection|content-length|transfer-encoding|upgr
 
 export type RunningServer = { url: string; close: () => Promise<void> };
 
-export async function startServer(options: CaptureOptions & { port?: number }): Promise<RunningServer> {
+/** `keyStore`: where the Explain API key lives; the desktop app passes the keychain, else it comes from the environment. */
+export async function startServer(options: CaptureOptions & { port?: number; keyStore?: KeyStore }): Promise<RunningServer> {
   const listeners = new Set<FastifyReply>();
   // A listener that has just gone away is removed by its own close handler.
   const send = (message: SSEMessage) => listeners.forEach((reply) => void reply.sse.send(message).catch(() => {}));
@@ -67,6 +71,7 @@ export async function startServer(options: CaptureOptions & { port?: number }): 
   await app.register(bundleRoutes, { dataDir: options.dataDir });
   await app.register(stillsRoutes, { engine, dataDir: options.dataDir });
   await app.register(monitorRoutes, { engine });
+  await app.register(explainRoutes, { engine, dataDir: options.dataDir, keyStore: options.keyStore ?? envKeyStore });
   app.get(Api.events, { sse: 'only' }, async (_request, reply) => {
     reply.sse.keepAlive();
     reply.sse.onClose(() => listeners.delete(reply));

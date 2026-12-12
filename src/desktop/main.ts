@@ -2,6 +2,7 @@ import { app, BrowserWindow, dialog, Menu, Notification } from 'electron';
 import { DATA_DIR } from '../server/config.ts';
 import { MonitorEvent, monitorEvents } from '../server/monitor.ts';
 import { startServer, type RunningServer } from '../server/server.ts';
+import { keychainStore } from './keychain.ts';
 
 const WINDOW = { width: 1360, height: 880, minWidth: 960, minHeight: 600, backgroundColor: '#0b0f12', titleBarStyle: 'hiddenInset' } as const;
 
@@ -33,7 +34,7 @@ function setMenu(): void {
 async function start(): Promise<void> {
   await app.whenReady();
   setMenu();
-  server = await startServer({ dataDir: DATA_DIR });
+  server = await startServer({ dataDir: DATA_DIR, keyStore: keychainStore(DATA_DIR) });
   // A monitored stream's alerts, as macOS notifications; silent, as a long run is often left unattended.
   monitorEvents.on(MonitorEvent.Opened, (alert) => {
     if (Notification.isSupported()) new Notification({ title: alert.title, body: alert.detail, silent: true }).show();

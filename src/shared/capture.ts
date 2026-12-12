@@ -1,5 +1,6 @@
 import type { CacheResult, FetchedBy, RequestRole } from './constants.ts';
 import type { MediaFacts } from './hls.ts';
+import type { Picture } from './picture.ts';
 import type { TrackKind } from './tracks.ts';
 
 /** Milliseconds, from Chrome's own network timing. Missing steps did not happen, for example on a reused connection. */
@@ -25,6 +26,8 @@ export type SegmentTrack = {
   /** Video: where each keyframe stands, from the start of the segment. */
   keyframes?: number[];
   startsWithKeyframe?: boolean;
+  /** Video: the share of the track's bytes in keyframes, 0 to 1. */
+  keyframeShare?: number;
   sampleRate?: number;
   channels?: number;
   /** Audio: how long the last frame says it lasts, as written in the segment. */
@@ -65,6 +68,8 @@ export type StreamRequest = {
   tracksError?: string;
   /** They are missing for a good reason: encryption, or BitDog came too late to see the init segment. */
   tracksHidden?: boolean;
+  /** Segments: picture and sound scores from FFmpeg, or why they are missing. Missing in older sessions. */
+  picture?: Picture;
   /** Manifests and playlists: the text of this very response, unless it was very long. */
   text?: string;
   /** The playlist had the same text as request number `sameTextAs`, so it was not stored again. */

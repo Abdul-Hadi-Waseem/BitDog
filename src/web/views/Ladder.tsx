@@ -3,7 +3,9 @@ import { AgGridReact } from 'ag-grid-react';
 import { useMemo, useRef, useState } from 'react';
 import { Button, ToggleButton, ToggleButtonGroup } from 'react-aria-components';
 import { Group, Panel, Separator } from 'react-resizable-panels';
+import { bitrateFindings, rungBits, type BitrateFinding } from '../../shared/bitrate.ts';
 import { Api, DocumentKind } from '../../shared/constants.ts';
+import { Severity } from '../../shared/issues.ts';
 import { useFetched } from '../useSession.ts';
 import type { CapturedDocument } from '../../shared/session.ts';
 import { rungName, type Stream, type StreamPlaylist } from '../../shared/streams.ts';
@@ -15,7 +17,9 @@ import { DetailTree } from './DetailTree.tsx';
 import { RawText } from './RawText.tsx';
 
 type Rung = Record<'name' | 'declaredSize' | 'realSize' | 'codecs' | 'type' | 'format' | 'target' | 'window' | 'pdt' | 'tracks' | 'loadedBy', string>
-  & Partial<Record<'declaredFps' | 'realFps' | 'peak' | 'average' | 'realPeak' | 'realAverage' | 'gop' | 'segments' | 'captured', number>> & { id: string };
+  & Partial<Record<'declaredFps' | 'realFps' | 'peak' | 'average' | 'realPeak' | 'realAverage' | 'gop' | 'bpp' | 'segments' | 'captured', number>> & { id: string };
+
+const FINDING_TONE: Readonly<Record<Severity, string>> = { [Severity.Error]: 'text-error', [Severity.Warning]: 'text-warn', [Severity.Info]: 'text-info' };
 
 /** A measured bitrate further than this share over the declared one is a discrepancy, as in the request checks. */
 const TOLERANCE = 0.1;
@@ -33,6 +37,7 @@ const COLUMNS: (ColDef<Rung> | ColGroupDef<Rung>)[] = [
   { headerName: 'Measured in captured segments', children: [
     { field: 'captured', headerName: 'Captured', width: 80, ...right }, { field: 'realSize', headerName: 'Picture', width: 90 }, { field: 'realFps', headerName: 'fps', width: 60, ...right },
     { field: 'realPeak', headerName: 'Peak', width: 92, valueFormatter: rate, ...right }, { field: 'realAverage', headerName: 'Average', width: 92, valueFormatter: rate, ...right },
+    { field: 'bpp', headerName: 'Bits/px', headerTooltip: 'Video bits per pixel per frame: measured video kbps ÷ (width × height × fps)', width: 72, valueFormatter: ({ value }) => (value ? value.toFixed(3) : ''), ...right },
     { field: 'gop', headerName: 'GOP', width: 64, valueFormatter: ({ value }) => (value ? `${value.toFixed(2)} s` : ''), ...right },
   ] },
   { headerName: 'Playlist', children: [
@@ -42,12 +47,14 @@ const COLUMNS: (ColDef<Rung> | ColGroupDef<Rung>)[] = [
 ];
 
 /** What each rung promises beside what its segments really are. */
-export function Ladder({ streams, rows }: { streams: Stream[]; rows: Row[] }) {
+/** `onOpenRequest` opens the request a bitrate finding points at. */
+export function Ladder({ streams, rows, onOpenRequest }: { streams: Stream[]; rows: Row[]; onOpenRequest?: (no: number) => void }) {
   const [streamId, setStreamId] = useState<string | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [line, setLine] = useState<number | null>(null);
   const stream = streams.find((s) => s.root.id === streamId) ?? streams[0];
   const rungs = useMemo(() => (stream ? toRungs(stream, rows) : []), [stream, rows]);
+  const findings = useMemo(() => (stream ? bitrateFindings(rows.map((r) => r.request), stream) : []), [stream, rows]);
   const grid = useRef<GridApi<Rung>>(null);
   if (!stream) return <p className="p-3 text-muted">No manifest has been read yet.</p>;
   const documents = [stream.root, ...stream.playlists.flatMap((p) => p.document ?? [])];
@@ -69,7 +76,7 @@ export function Ladder({ streams, rows }: { streams: Stream[]; rows: Row[] }) {
           {streams.map((s, i) => <ToggleButton key={s.root.id} id={s.root.id} className="shrink-0 rounded px-2 py-0.5 selected:bg-select">{i === 0 ? 'Main video' : `Also loaded: ${new URL(s.root.url).host}`}</ToggleButton>)}
         </ToggleButtonGroup>
       )}
-      <Comparison rungs={rungs} selectedId={selected.id} onSelect={pick} />
+      <Comparison rungs={rungs} selectedId={selected.id} onSelect={pick} findings={findings} onOpenRequest={onOpenRequest} />
       <Group orientation="vertical" className="min-h-0 flex-1">
         <Panel defaultSize="45%" minSize="15%">
           <AgGridReact<Rung>
@@ -102,7 +109,7 @@ function differences(r: Rung): string[] {
 }
 
 /** Each rung's declared bitrate (outlined) against its measured peak (light) and average (solid), with picture, fps, GOP and codecs. */
-function Comparison({ rungs, selectedId, onSelect }: { rungs: Rung[]; selectedId: string; onSelect: (id: string) => void }) {
+function Comparison({ rungs, selectedId, onSelect, findings, onOpenRequest }: { rungs: Rung[]; selectedId: string; onSelect: (id: string) => void; findings: BitrateFinding[]; onOpenRequest?: (no: number) => void }) {
   const shown = rungs.filter((r) => r.peak);
   if (!shown.length) return null;
   const scale = Math.max(...shown.flatMap((r) => [r.peak ?? 0, r.realPeak ?? 0]));
@@ -116,6 +123,16 @@ function Comparison({ rungs, selectedId, onSelect }: { rungs: Rung[]; selectedId
           : differing.length ? <span className="text-warn">⚠ {differing.length} of {shown.length} rungs differ from the manifest: {differing.map(({ r, list }) => `${r.name} (${list.join(', ')})`).join('; ')}</span>
             : <span className="text-good">✓ All {measured.length} measured rungs as declared</span>}
       </p>
+      {findings.length > 0 && (
+        <ul aria-label="Bitrate checks" className="border-b border-line px-3 py-1 text-[12px]">
+          {findings.map((f, i) => (
+            <li key={i} title={`${f.meaning} Expected: ${f.expected}.`} className={FINDING_TONE[f.severity]}>
+              {f.severity === Severity.Info ? 'ℹ' : '⚠'} {f.check} ({f.rung}): {f.measured}
+              {f.requestNo !== undefined && <> · <Button onPress={() => onOpenRequest?.(f.requestNo!)} isDisabled={!onOpenRequest} className="num underline disabled:no-underline">#{f.requestNo}</Button></>}
+            </li>
+          ))}
+        </ul>
+      )}
       <div className="grid grid-cols-[6rem_minmax(12rem,1fr)_auto_auto_auto_auto_minmax(14rem,auto)] items-center gap-x-4 px-3 py-1 text-[12px]">
         <span className="text-muted">Rung</span><span className="text-muted">Bitrate: declared ▭ · measured peak ░ · average █</span>
         <span className="text-muted">Picture</span><span className="text-muted">fps</span><span className="text-muted">GOP</span><span className="text-muted">Codecs</span><span className="text-muted">Verdict</span>
@@ -138,7 +155,8 @@ function Comparison({ rungs, selectedId, onSelect }: { rungs: Rung[]; selectedId
               <span className="num">{r.declaredFps ?? (r.realFps ? <span title="Not declared; measured">{r.realFps}</span> : '–')}{r.declaredFps && r.realFps && r.realFps !== r.declaredFps ? <span className={list.some((d) => d.includes('fps')) ? 'text-warn' : ''}> → {r.realFps}</span> : ''}</span>
               <span className="num">{r.gop ? `${r.gop.toFixed(2)} s` : '–'}</span>
               <span className="num truncate text-muted">{r.codecs || '–'}</span>
-              <span>{list.length ? <span className="text-warn">⚠ {list.join(', ')}</span> : r.captured ? <span className="text-good">✓ as declared</span> : <span className="text-muted">not measured yet</span>}</span>
+              <span>{list.length ? <span className="text-warn">⚠ {list.join(', ')}</span> : r.captured ? <span className="text-good">✓ as declared</span> : <span className="text-muted">not measured yet</span>}
+                {[...new Set(findings.filter((f) => f.rung === r.name).map((f) => f.check))].map((check) => <span key={check} className="text-warn"> · ⚠ {check.toLowerCase()}</span>)}</span>
             </Button>
           );
         })}
@@ -164,6 +182,7 @@ function Decoded({ document, line, onSelectLine }: { document: CapturedDocument;
 function toRungs(stream: Stream, rows: Row[]): Rung[] {
   const playlists: StreamPlaylist[] = stream.root.kind === DocumentKind.HlsMedia ? [{ url: stream.root.url, document: stream.root }] : stream.playlists;
   const byDocument = Map.groupBy(rows.filter((r) => r.request.tracks?.length), (r) => r.request.documentId);
+  const bpp = new Map(rungBits(rows.map((r) => r.request), stream).map((b) => [b.id, b.bpp]));
   return playlists.map((playlist): Rung => {
     const { document, variant, failure, url } = playlist;
     const media = document?.facts;
@@ -174,7 +193,7 @@ function toRungs(stream: Stream, rows: Row[]): Rung[] {
     return {
       id: document?.id ?? url, name: rungName(playlist), declaredSize: variant?.height ? `${variant.width}×${variant.height}` : '', declaredFps: variant?.fps, peak: variant?.bandwidth, average: variant?.averageBandwidth, codecs: variant?.codecs ?? '',
       captured: segments.length, realSize: latest?.res ?? '', realFps: latest?.fps, realPeak: rates.length ? Math.max(...rates) : undefined, realAverage: rates.length ? rates.reduce((a, b) => a + b, 0) / rates.length : undefined,
-      gop: gops.length ? Math.max(...gops) : undefined, type: media?.playback ?? (failure ? 'failed' : 'loading'), tracks: document?.tracks?.join(' + ') ?? '', format: media?.format ?? '',
+      gop: gops.length ? Math.max(...gops) : undefined, bpp: document && bpp.get(document.id), type: media?.playback ?? (failure ? 'failed' : 'loading'), tracks: document?.tracks?.join(' + ') ?? '', format: media?.format ?? '',
       target: media?.targetDuration ? `${media.targetDuration} s` : '', segments: media?.segments, window: media ? seconds(media.windowSeconds) : '',
       pdt: media ? (media.programDateTime ? 'yes' : 'no') : '', loadedBy: failure ?? (document?.playerLoads ? `player, ${document.playerLoads}×` : 'BitDog only'),
     };

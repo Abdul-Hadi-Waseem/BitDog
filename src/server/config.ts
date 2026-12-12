@@ -76,3 +76,42 @@ export const PeeringDb = {
   /** A network's own entry rarely changes; a month is fresh enough. */
   maxAgeMs: 30 * 24 * 3600_000,
 } as const;
+
+/**
+ * FFmpeg picture and sound checks. One FFmpeg at a time on one thread: about 0.8 s of CPU per 4 s 1080p segment on an
+ * M3 Pro, so a played rung costs a fifth of one core. Segments that arrive while this many wait are not checked.
+ */
+export const PictureLimits = {
+  waiting: 2,
+  /** Segments checked per session: two hours of one 4 s rung. */
+  segments: 1800,
+  /** Frames looked at per second of media. Every frame is still decoded, since skipping all but keyframes makes every segment look frozen. */
+  fps: 2,
+  /**
+   * One check, its wait included, ends by then. Rows recorded after a segment wait for its check, so this bounds that
+   * wait too. A 4 s 1080p segment takes about 1.5 s with the quality model.
+   */
+  deadlineMs: 10_000,
+  /** Black or silent for at least this long inside one segment; frozen for at least `freezeS`. */
+  minS: 0.5,
+  freezeS: 1,
+} as const;
+
+/**
+ * Google UVQ 1.5 (Apache-2.0) as ONNX, from BitDog's own release, where its licence and NOTICE sit beside it. Downloaded
+ * only when the user asks in Setup; the file is rejected unless its SHA-256 matches. About 0.22 s per 4 s 1080p
+ * segment on CoreML, plus one more decode by FFmpeg.
+ */
+export const QualityModel = {
+  url: 'https://github.com/Abdul-Hadi-Waseem/BitDog/releases/download/uvq1p5-onnx-1/uvq1p5.onnx',
+  sha256: '13a18b1ed62abb0f959edd32b094239a1e6107cbfaf816b88ed8e8d8d8bcd234',
+  file: join(DATA_DIR, 'uvq1p5.onnx'),
+  /** The model takes 1080p frames, one a second. */
+  width: 1920,
+  height: 1080,
+  fps: 1,
+  /** Longer than this is a whole file rather than a segment: not scored, and FFmpeg never gives the model more frames. */
+  maxS: 12,
+  /** CoreML's MLProgram format. Its default NeuralNetwork format scores every real clip NaN. */
+  coreMlFlags: 0x010,
+} as const;

@@ -62,3 +62,18 @@ rebuffering, decoder errors) jump to their evidence.
 | P1 | buffer starvation vs throughput; CDN response and cache diagnostics; segment timestamp / GOP analysis |
 | P2 | cross-rendition and encoding diagnosis; DRM failure diagnosis |
 | P3 | comparing sessions across ISPs, places and devices (the only way to argue a fault is wider than one route) |
+
+## Bitrate checks (`src/shared/bitrate.ts`)
+Deterministic checks of where a ladder wastes or starves bits, from the decoded segments and the master playlist.
+Shown in the Ladder view (a bits-per-pixel column and a list of findings, each linked to its request). Segments
+BitDog's fault injection changed are left out.
+
+| Check | Rule | Source |
+|---|---|---|
+| Bits per pixel | measured video kbps ÷ (width × height × fps); a rung over 2× or under 0.5× the median of its codec's ladder (3+ rungs) | rule of thumb: Apple's example H.264 ladder (Authoring Spec 1.25) spans 0.46× to 1.5× its median |
+| Rung spacing | declared AVERAGE-BANDWIDTH (else BANDWIDTH) of neighbouring video rungs of one codec: under 1.25× is a close step (note), over 2.6× a big jump | rule of thumb: the current Authoring Spec has no spacing rule; its example ladders step 1.29× to 2.52× |
+| Spikes | a segment over 2× its rung's median bitrate (5+ segments), each with its request | Authoring Spec 1.30 (VOD peak at most 200% of average); ABR headroom is 5% to 30% in hls.js defaults |
+| Keyframe cost | keyframe bytes over 40% of a rung's video bytes (median), a note | rule of thumb: an IDR is typically 10% to 30% of a 1 to 2 s GOP on moving pictures; still pictures go higher |
+
+Bits per pixel is compared within one ladder, not against fixed numbers: codec, encoder and content all move it, and
+Apple's spec says as much ("On bit rates for variants").

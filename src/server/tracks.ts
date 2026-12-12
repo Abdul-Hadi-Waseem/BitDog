@@ -39,10 +39,12 @@ async function readTrack(track: InputTrack): Promise<SegmentTrack | null> {
     duration: round(duration), kbps: duration > 0 ? Math.round((packets.reduce((sum, p) => sum + p.size, 0) * 8) / duration / 1000) : 0,
   };
   if (track.isVideoTrack()) {
+    const total = packets.reduce((sum, p) => sum + p.size, 0);
     return {
       ...common, kind: TrackKind.Video, width: await track.getDisplayWidth(), height: await track.getDisplayHeight(),
       fps: duration > 0 ? round(packets.length / duration, 2) : undefined, startsWithKeyframe: packets[0]!.key,
       keyframes: packets.filter((p) => p.key).map((p) => round(p.at - first)),
+      keyframeShare: total > 0 ? round(packets.filter((p) => p.key).reduce((sum, p) => sum + p.size, 0) / total) : undefined,
     };
   }
   if (track.isAudioTrack()) {

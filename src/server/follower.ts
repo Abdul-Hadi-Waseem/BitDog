@@ -10,6 +10,7 @@ import { readCdn } from './cdn.ts';
 import { hideSecrets } from './headers.ts';
 import PQueue from 'p-queue';
 import type { StreamRequest } from '../shared/capture.ts';
+import type { Picture } from '../shared/picture.ts';
 
 const AES_128 = 'AES-128';
 const round = (ms: number) => Number(ms.toFixed(1));
@@ -127,12 +128,15 @@ export class Follower {
       try {
         const init = media.initUrl ? (await fetchBytes(media.initUrl)).bytes : undefined;
         const { bytes, server } = await fetchBytes(segment.url);
-        const tracks = await readSegment(init ? Buffer.concat([init, bytes]) : bytes);
+        const whole = init ? Buffer.concat([init, bytes]) : bytes;
+        const tracks = await readSegment(whole);
+        // The same sequence on every rung: the one place picture scores compare like with like.
+        const picture = tracks.length ? this.#recorder.picture.check(whole, tracks) : undefined;
         this.#recorder.addRequest({
           fetchedBy: FetchedBy.BitDog, role: RequestRole.Segment, method: 'GET', url: segment.url, status: 200, at: started - Date.parse(this.#recorder.session.startedAt),
           documentId: document.id, sequence, duration: segment.duration, bytes: bytes.length, server, tracks, timing: { total: Date.now() - started },
           cdn: { cache: CacheResult.Unknown }, requestHeaders: {}, responseHeaders: {}, ...this.#recorder.listed(segment.url) && { pdt: this.#recorder.listed(segment.url)!.pdt },
-        });
+        }, picture);
       } catch (err) {
         this.#recorder.addFailure(segment.url, `Could not measure this rung: ${(err as Error).message}`);
       }
@@ -140,12 +144,12 @@ export class Follower {
   }
 
   /** Records one of BitDog's own requests as a row, the same way the player's are recorded. */
-  #record(url: string, started: number, role: RequestRole, fetched: Fetched, extra: Partial<StreamRequest> = {}): void {
+  #record(url: string, started: number, role: RequestRole, fetched: Fetched, extra: Partial<StreamRequest> = {}, picture?: Promise<Picture>): void {
     this.#recorder.addRequest({
       fetchedBy: FetchedBy.BitDog, role, method: 'GET', url, status: fetched.status, at: started - Date.parse(this.#recorder.session.startedAt), bytes: fetched.bytes.length, server: fetched.server,
       timing: { firstByte: round(fetched.firstByte), download: round(fetched.total - fetched.firstByte), total: round(fetched.total) },
       cdn: readCdn(fetched.headers, fetched.server), requestHeaders: {}, responseHeaders: hideSecrets(fetched.headers), ...extra,
-    });
+    }, picture);
   }
 
   #recordFailure(url: string, started: number, role: RequestRole, err: Error, documentId?: string): void {
@@ -177,8 +181,10 @@ export class Follower {
       const init = media.initUrl ? await this.#init(media.initUrl, fetchBytes) : undefined;
       const fetched = await fetchBytes(segment.url);
       const head = Buffer.from(fetched.bytes.subarray(0, Limits.headBytes)).toString('base64');
-      const decoded = media.keys.length ? { tracksError: 'It is encrypted', tracksHidden: true } : await decode(init ? Buffer.concat([init, fetched.bytes]) : fetched.bytes);
-      this.#record(segment.url, started, RequestRole.Segment, fetched, { ...context, head, ...decoded });
+      const whole = init ? Buffer.concat([init, fetched.bytes]) : fetched.bytes;
+      const decoded: Pick<StreamRequest, 'tracks' | 'tracksError' | 'tracksHidden'> = media.keys.length ? { tracksError: 'It is encrypted', tracksHidden: true } : await decode(whole);
+      const picture = decoded.tracks && this.#recorder.picture.check(whole, decoded.tracks);
+      this.#record(segment.url, started, RequestRole.Segment, fetched, { ...context, head, ...decoded }, picture);
     } catch (err) {
       this.#recordFailure(segment.url, started, RequestRole.Segment, err as Error, document.id);
     }

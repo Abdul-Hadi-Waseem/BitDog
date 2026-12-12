@@ -4,6 +4,7 @@ import { ToggleButton, ToggleButtonGroup } from 'react-aria-components';
 import { Group, Panel, Separator } from 'react-resizable-panels';
 import { RequestRole } from '../../shared/constants.ts';
 import { Severity } from '../../shared/issues.ts';
+import { scoresOf } from '../../shared/picture.ts';
 import { TimingCheck, type Finding } from '../../shared/timing.ts';
 import { TrackKind } from '../../shared/tracks.ts';
 import { ms } from '../format.ts';
@@ -29,8 +30,17 @@ const METRICS = {
     const video = r.request.tracks?.find((t) => t.kind === TrackKind.Video);
     return video ? (video.startsWithKeyframe ? Tone.Good : Tone.Bad) : Tone.None;
   } },
+  picture: { label: 'Picture', legend: 'FFmpeg: red black or frozen · amber silent · green clean · grey not checked', tone: (r: Row) => {
+    const p = scoresOf(r.request);
+    return !p ? Tone.None : p.black.length || p.frozen.length ? Tone.Bad : p.silent.length ? Tone.Warn : Tone.Good;
+  } },
 } as const satisfies Record<string, { label: string; legend: string; tone: (r: Row) => Tone }>;
 type Metric = keyof typeof METRICS;
+
+const pictureText = (r: Row) => {
+  const p = scoresOf(r.request);
+  return p?.blur === undefined ? '' : ` · blur ${p.blur} · blocking ${p.block}${p.quality === undefined ? '' : ` · quality ${p.quality}`}`;
+};
 
 /**
  * Every segment of every rung on one grid: a row per rung, a column per media sequence number. Columns where the
@@ -85,7 +95,7 @@ export function Segments({ rows, findings }: { rows: Row[]; findings: Finding[] 
                       return (
                         <button
                           key={rung} type="button" disabled={!row} aria-label={row ? `${rung} sequence ${seq}` : undefined}
-                          title={row && `${rung} #${seq} · ${row.status} · ${ms(row.ttfb)} first byte · ${row.speed ? `${(100 / row.speed).toFixed(0)}% of real time` : ''}${row.issues.length ? ` · ${row.issue}` : ''}`}
+                          title={row && `${rung} #${seq} · ${row.status} · ${ms(row.ttfb)} first byte · ${row.speed ? `${(100 / row.speed).toFixed(0)}% of real time` : ''}${row.issues.length ? ` · ${row.issue}` : ''}${pictureText(row)}`}
                           onClick={() => { setSelectedNo(row!.no); setFollow(false); }}
                           className={`block p-px ${row?.no === selectedNo ? 'outline-2 outline-text' : ''}`} style={{ width: CELL_W, height: CELL_H }}
                         ><span className={`block size-full rounded-[2px] ${colour}`} /></button>

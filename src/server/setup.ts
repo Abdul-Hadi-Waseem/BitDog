@@ -7,6 +7,8 @@ import { promisify, stripVTControlCharacters } from 'node:util';
 import { chromium } from 'playwright-core';
 import { SetupAction, SetupItem, type SetupState } from '../shared/setup.ts';
 import { packetCapture } from './packets.ts';
+import { findFfmpeg } from './picture.ts';
+import { downloadQualityModel, hasQualityModel } from './quality.ts';
 
 const run = promisify(execFile);
 const CHROME_APP = 'Google Chrome.app';
@@ -44,6 +46,12 @@ export function setupState(): SetupState {
       capture.available
         ? { id: SetupItem.Permission, ready: true, detail: 'Your account may capture packets.' }
         : { id: SetupItem.Permission, ready: false, detail: 'macOS does not let your account capture packets yet. Wireshark’s permission installer allows it; macOS asks for your password.', actions: capture.tshark ? [brew ? SetupAction.GrantPermission : SetupAction.OpenWiresharkPage] : [] },
+      findFfmpeg()
+        ? { id: SetupItem.Ffmpeg, ready: true, detail: 'FFmpeg is installed.' }
+        : { id: SetupItem.Ffmpeg, ready: false, detail: 'Picture and sound checks decode segments with FFmpeg, which is not installed.', actions: brew ? [SetupAction.InstallFfmpeg] : [] },
+      hasQualityModel()
+        ? { id: SetupItem.QualityModel, ready: true, detail: 'The quality model is downloaded.' }
+        : { id: SetupItem.QualityModel, ready: false, detail: 'A learned quality score per segment needs Google’s UVQ 1.5 model (Apache-2.0), downloaded once and checked against its SHA-256.', actions: [SetupAction.DownloadQualityModel] },
     ],
   };
 }
@@ -67,6 +75,8 @@ async function perform(action: SetupAction): Promise<void> {
       return stream(process.execPath, [cli, 'install', 'chromium', '--no-shell'], { ELECTRON_RUN_AS_NODE: '1' });
     }
     case SetupAction.InstallTshark: return stream(brew(), ['install', 'wireshark']);
+    case SetupAction.InstallFfmpeg: return stream(brew(), ['install', 'ffmpeg']);
+    case SetupAction.DownloadQualityModel: return downloadQualityModel((text) => busy && (busy.progress = text));
     case SetupAction.GrantPermission: {
       // Homebrew downloads Wireshark's disk image without admin rights. The installer inside asks macOS for the password.
       await stream(brew(), ['fetch', '--cask', PERMISSION_CASK]);

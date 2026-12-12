@@ -157,7 +157,7 @@ test('records every request, what the segments really hold, and the player', asy
   const requests = batches.flatMap((b) => b.requests);
   assert.deepEqual(requests.map((r) => r.no), requests.map((_, i) => i + 1));
   for (const role of [RequestRole.Manifest, RequestRole.Playlist, RequestRole.Init, RequestRole.Segment]) assert.ok(requests.some((r) => r.role === role), role);
-  const segment = requests.find((r) => r.role === RequestRole.Segment && r.tracks?.[0]?.kind === TrackKind.Video)!;
+  const segment = requests.find((r) => !r.fetchedBy && r.role === RequestRole.Segment && r.tracks?.[0]?.kind === TrackKind.Video)!;
   const [video] = segment.tracks!;
   assert.deepEqual([video!.width, video!.height, video!.fps, video!.packets, video!.duration, video!.startsWithKeyframe], [640, 360, 25, 50, 2, true]);
   assert.equal(segment.duration, 2);

@@ -21,6 +21,8 @@ const KNOWN_EVENTS: ReadonlySet<string> = new Set(Object.values(PlayerEventKind)
 const MSE_KINDS: ReadonlySet<string> = new Set(Object.values(MseEventKind));
 const EME_KINDS: ReadonlySet<string> = new Set(Object.values(EmeEventKind));
 import { packetCapture } from './packets.ts';
+import { PictureChecker } from './picture.ts';
+import { PictureSkip, type Picture } from '../shared/picture.ts';
 import type { NetworkLookup } from './peeringdb.ts';
 
 /** Whether packets can be captured, without the path to tshark. */
@@ -43,6 +45,10 @@ const withoutQuery = (key: string) => key.replace(/\?[^#]*/, '');
 
 export class Recorder {
   readonly session: Session;
+  /** FFmpeg's picture and sound checks, shared by the player's segments and BitDog's own so the session has one budget. */
+  readonly picture = new PictureChecker();
+  /** Rows not yet in `#requests`, in the order their requests finished; see `addRequest`. */
+  readonly #held: { request: Omit<StreamRequest, 'no'>; waiting: boolean }[] = [];
   readonly #dir: string;
   readonly #events: RecorderEvents;
   /** The newest `REQUEST_WINDOW` requests; every one is also in the capture file. */
@@ -184,7 +190,27 @@ export class Recorder {
     return method === 'POST' && LICENCE_URL.test(host + pathname) ? RequestRole.Licence : null;
   }
 
-  addRequest(request: Omit<StreamRequest, 'no'>): void {
+  /**
+   * `picture`: FFmpeg's check of this segment, still running. The row waits for it, and the rows after it wait too,
+   * so rows keep the order their requests finished in. When the capture ends, waiting rows are kept without scores.
+   */
+  addRequest(request: Omit<StreamRequest, 'no'>, picture?: Promise<Picture>): void {
+    if (this.ended) return;
+    const held = { request, waiting: Boolean(picture) };
+    this.#held.push(held);
+    void picture?.then((scores) => {
+      Object.assign(held, { request: { ...request, picture: scores }, waiting: false });
+      this.#release();
+    });
+    this.#release();
+  }
+
+  /** Rows go in once nothing before them waits for FFmpeg. */
+  #release(): void {
+    while (this.#held[0] && !this.#held[0].waiting) this.#push(this.#held.shift()!.request);
+  }
+
+  #push(request: Omit<StreamRequest, 'no'>): void {
     if (this.ended) return;
     const documentId = request.documentId ?? this.#documentAt(request.url)?.id;
     // A playlist that did not change since its last load is stored once.
@@ -220,7 +246,8 @@ export class Recorder {
 
   /** True once a segment of this playlist at this sequence has been decoded, by the player or by BitDog. */
   hasDecoded(documentId: string, sequence: number): boolean {
-    return this.#requests.some((r) => r.documentId === documentId && r.sequence === sequence && r.tracks?.length);
+    // Rows still waiting for their picture check count too, so a segment is not fetched and checked again meanwhile.
+    return [...this.#requests, ...this.#held.map((h) => h.request)].some((r) => r.documentId === documentId && r.sequence === sequence && r.tracks?.length);
   }
 
   addSample(sample: Omit<PlayerSample, 'at'>): void {
@@ -392,6 +419,10 @@ export class Recorder {
 
   end(error?: string): void {
     if (this.ended) return;
+    // Segments still waiting for FFmpeg are evidence too: they are kept, marked as not checked.
+    this.picture.stop();
+    for (const held of this.#held.filter((h) => h.waiting)) Object.assign(held, { request: { ...held.request, picture: { skipped: PictureSkip.Ended } }, waiting: false });
+    this.#release();
     this.session.status = error ? SessionStatus.Failed : SessionStatus.Ended;
     this.session.error = error;
     this.session.endedAt = new Date().toISOString();

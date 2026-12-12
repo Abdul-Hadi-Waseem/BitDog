@@ -45,7 +45,7 @@ type Hash = (value: string) => string;
 type Line = BundleManifest | { part: typeof BundlePart.Session; session: Session } | { part: typeof BundlePart.Capture; requests: StreamRequest[]; samples: PlayerSample[] } | { part: typeof BundlePart.Packets; name: string; data: string };
 
 /** Every string in `value`, changed by `fix`. */
-const walk = <T>(value: T, fix: (text: string) => string): T => {
+export const walk =<T>(value: T, fix: (text: string) => string): T => {
   if (typeof value === 'string') return fix(value) as T;
   if (Array.isArray(value)) return value.map((v: unknown) => walk(v, fix)) as T;
   if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, walk(v, fix)])) as T;

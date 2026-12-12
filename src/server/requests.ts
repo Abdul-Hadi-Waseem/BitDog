@@ -29,6 +29,8 @@ export function watchRequests(context: BrowserContext, recorder: Recorder): void
   context.on('requestfailed', record);
 }
 
+type Row = Omit<StreamRequest, 'no'>;
+
 async function add(request: Request, recorder: Recorder, inits: Map<string, Uint8Array>): Promise<void> {
   const url = request.url();
   const range = request.headers().range;
@@ -43,12 +45,13 @@ async function add(request: Request, recorder: Recorder, inits: Map<string, Uint
   const timing = request.timing();
   const listed = recorder.listed(first.url(), range) ?? recorder.listed(url, range);
   const responseHeaders = (await response?.allHeaders()) ?? {};
-  const record: Omit<StreamRequest, 'no'> = {
+  const record: Row = {
     at: Math.max(0, Math.round(timing.startTime - Date.parse(recorder.session.startedAt))), role, url, method: request.method(), status: response?.status(), error: request.failure()?.errorText,
     documentId: listed?.documentId, sequence: listed?.sequence, duration: listed?.duration, discontinuity: listed?.discontinuity,
     pdt: listed?.pdt, timing: readTiming(timing), cdn: readCdn(responseHeaders),
     requestHeaders: hideSecrets(await request.allHeaders()), responseHeaders: hideSecrets(responseHeaders),
   };
+  let whole: Uint8Array | undefined;
   if (response) {
     const address = await response.serverAddr();
     record.server = address ? serverAddress(address.ipAddress, address.port) : undefined;
@@ -58,12 +61,14 @@ async function add(request: Request, recorder: Recorder, inits: Map<string, Uint
     const size = (await request.sizes().catch(() => null))?.responseBodySize;
     record.bytes = size !== undefined && size > 0 ? size : undefined;
     if (role === RequestRole.Manifest || role === RequestRole.Playlist) record.text = await readText(response);
-    if (role === RequestRole.Init || role === RequestRole.Segment) await readBody(record, response, recorder, inits, listed);
+    if (role === RequestRole.Init || role === RequestRole.Segment) whole = await readBody(record, response, recorder, inits, listed);
   }
-  recorder.addRequest(record);
+  // FFmpeg runs off the ordered queue; the recorder holds the row, and the rows after it, until it is done.
+  recorder.addRequest(record, whole && record.tracks ? recorder.picture.check(whole, record.tracks) : undefined);
 }
 
-async function readBody(record: Omit<StreamRequest, 'no'>, response: Response, recorder: Recorder, inits: Map<string, Uint8Array>, listed: ReturnType<Recorder['listed']>): Promise<void> {
+/** Decodes the segment's tracks into the record. Returns the whole segment when it decoded, for FFmpeg's picture checks. */
+async function readBody(record: Row, response: Response, recorder: Recorder, inits: Map<string, Uint8Array>, listed: ReturnType<Recorder['listed']>): Promise<Uint8Array | undefined> {
   const { initUrl, encrypted } = listed ?? {};
   if (record.role === RequestRole.Part) return;
   if (!response.ok() || (record.bytes ?? 0) > Limits.segmentBytes) return;
@@ -88,13 +93,15 @@ async function readBody(record: Omit<StreamRequest, 'no'>, response: Response, r
     Object.assign(record, { tracksError: 'The init segment was loaded before BitDog was watching', tracksHidden: true });
     return;
   }
+  const whole = init ? Buffer.concat([init, body]) : body;
   try {
-    record.tracks = await readSegment(init ? Buffer.concat([init, body]) : body);
+    record.tracks = await readSegment(whole);
     if (!record.tracks.length) record.tracksError = 'No audio or video was found in it';
   } catch (err) {
     record.tracksError = (err as Error).message;
   }
   if (record.tracksError && (encrypted || recorder.session.drmKeysAttached)) Object.assign(record, { tracksError: 'It is encrypted', tracksHidden: true });
+  if (!record.tracksError && record.tracks?.length) return whole;
 }
 
 async function readText(response: Response): Promise<string | undefined> {
